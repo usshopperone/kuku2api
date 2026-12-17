@@ -3,24 +3,13 @@
 // Live acceptance against the real pool is a separate script and must stay out of this gate.
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
-import { claimClock } from './claim-clock.mjs';
 
 const BASE = 'http://127.0.0.1';
 const profileIdentities = new Map();
-// Synthetic session items preserve the upstream response shape; identifiers, titles and times are fake.
-function sessionItem(id, i) {
-  return {
-    ctime: 1700000000 + i, mtime: 1700000800 + i, is_read: i % 2, session_type: 1, status: 3,
-    session_id: id, title: `stub conversation ${i}`, download_list: i === 0 ? [{ data_url: 'https://example.invalid/f', message_id: 'm1' }] : [],
-  };
-}
-const FIXTURE_SESSIONS = Array.from({ length: 3 }, (_, i) => sessionItem(`f${i}`.padEnd(40, 'x'), i + 1));
-const allocatedChats = [];
-
-const hits = { alloc: 0, modelList: 0, sendmsg: 0, sse: 0, probe: 0, points: 0, sessions: 0, homenew: 0, taskComplete: 0, rewardClaim: 0, getapi: 0, seed: 0, getqrcode: 0, qrimg: 0, unicast: 0, bdusslogin: 0, stoken: 0, senddpass: 0, login: 0, captcha: 0 };
+const hits = { alloc: 0, modelList: 0, sendmsg: 0, sse: 0, probe: 0, points: 0, getapi: 0, seed: 0, getqrcode: 0, qrimg: 0, unicast: 0, bdusslogin: 0, stoken: 0, senddpass: 0, login: 0, captcha: 0 };
 // Guard totals never reset, so the "are we really stubbed" assertions survive the suite.
 const totals = { ...hits };
-const seen = { cookies: [], userAgents: [], sendBodies: [], sseBodies: [], stokenBodies: [], claimBodies: [], rewardBodies: [] };
+const seen = { cookies: [], userAgents: [], sendBodies: [], sseBodies: [], stokenBodies: [] };
 // What the real bdusslogin plants: a 192-char BDUSS and a 32-char PTOKEN. The scanned ticket is
 // only 32 chars, so a flow that mistakes the ticket for the BDUSS is caught by these lengths.
 const STUB_COOKIE_BDUSS = 'B'.repeat(192);
@@ -33,7 +22,6 @@ const MODE_DEFAULT = {
   dropContent: false,
   probeLoginRequired: false,
   pointsLoginRequired: false,
-  sessionLoginRequired: false,
   // Login stub scripts: the QR poll answers from qrScript in order, so a test can drive
   // pending → scanned → confirmed deterministically.
   qrScript: [],
@@ -49,14 +37,6 @@ const MODE_DEFAULT = {
   sseDrained: false,
   pointsZero: false,
   pointsNoList: false,
-  // Free-point legs: which tasks homenew lists, and whether claiming is refused.
-  freePointTasks: null,
-  claimRefuse: false,
-  claimReward: 50,
-  // A proxied conversation does not always make daily_chat
-  // claimable. Without this leg the earn step looked infallible.
-  freePointChatNeverCounts: false,
-  freePointChatReportRefuse: false,
 };
 const mode = { ...MODE_DEFAULT };
 
@@ -179,7 +159,6 @@ const stub = createServer(async (req, res) => {
     }
     // The stub remembers the sessions it handed out, so the "created by this pool" flag is
     // testable against something real rather than a hardcoded id.
-    if (hits.alloc % 2 === 1) allocatedChats.push(`chat-${hits.alloc}`);
     return ok({ chat_id: `chat-${hits.alloc}`, query_id: `q-${hits.alloc}` });
   }
   if (url.pathname === '/wenchain/genflowpro/model/list') {
@@ -252,68 +231,6 @@ const stub = createServer(async (req, res) => {
       return res.end(JSON.stringify({ status: { code: 0, msg: 'success' }, data: zeroed }));
     }
     return res.end(JSON.stringify({ status: { code: 0, msg: 'success' }, data: VIP_REMAIN }));
-  }
-  // ---- free-point tasks (homenew is a read, taskComplete is a write on the account) ----
-  if (url.pathname === '/api/genflowpro/freepoint/homenew') {
-    bump('homenew');
-    const task = (key, type, status, reward, claimable) => ({
-      claimable_point: claimable, max_reward_point: reward, single_reward_point: reward,
-      task_key: key, task_name: key, task_status: status, task_type: type,
-    });
-    const reported = (type) => seen.claimBodies.some((b) => new URLSearchParams(b).get('task_type') === type);
-    const paid = (key) => seen.rewardBodies.some((b) => new URLSearchParams(b).get('task_key') === key);
-    const tasks = mode.freePointTasks ?? [
-      // The client must report CHAT after a successful turn; sendmsg alone does not earn it.
-      // Finished rewards are no longer claimable, so a second run cannot spend another turn.
-      task('daily_login', 'LOGIN', paid('daily_login') ? 'FINISHED' : 'UNFINISHED',
-        50, !paid('daily_login') && reported('LOGIN') ? 50 : 0),
-      task('daily_chat', 'CHAT', paid('daily_chat') ? 'FINISHED' : 'UNFINISHED',
-        50, !paid('daily_chat') && reported('CHAT') && hits.sse > 0 && !mode.freePointChatNeverCounts && !mode.freePointChatReportRefuse ? 50 : 0),
-    ];
-    const data = { activities: [{ activity_key: 'genflow_free_points', activity_name: '免费领积分', period_no: 4, tabs: [{ tab_key: 'daily', tab_name: '每日免费领', tasks }] }] };
-    res.writeHead(200, { 'content-type': 'application/json; charset=UTF-8' });
-    return res.end(JSON.stringify({ errno: 0, show_msg: '', data }));
-  }
-  if (url.pathname === '/api/genflowpro/freepoint/taskComplete') {
-    bump('taskComplete');
-    seen.claimBodies.push(raw.replace(/^\s+/, ''));
-    // Measured: taskComplete only *reports* progress. It answers SUCCESS with reward_point 0 and
-    // leaves the task claimable — treating it as the claim is the mistake this leg pins down.
-    const fam = (obj) => {
-      res.writeHead(200, { 'content-type': 'application/json; charset=UTF-8' });
-      return res.end(JSON.stringify(obj));
-    };
-    if (mode.claimRefuse) return fam({ errno: 1, show_msg: '上报失败' });
-    const form = new URLSearchParams(raw.replace(/^\s+/, ''));
-    if (form.get('task_type') === 'CHAT' && mode.freePointChatReportRefuse) return fam({ errno: 0, data: { complete_status: 'FAILED', reward_point: 0 } });
-    return fam({ errno: 0, show_msg: '', data: { complete_status: 'SUCCESS', reward_point: 0, task_type: form.get('task_type') } });
-  }
-  if (url.pathname === '/api/genflowpro/freepoint/rewardClaim') {
-    bump('rewardClaim');
-    seen.rewardBodies.push(raw.replace(/^\s+/, ''));
-    const fam = (obj) => {
-      res.writeHead(200, { 'content-type': 'application/json; charset=UTF-8' });
-      return res.end(JSON.stringify(obj));
-    };
-    if (mode.claimRefuse) return fam({ errno: 1, show_msg: '领取失败' });
-    const form = new URLSearchParams(raw.replace(/^\s+/, ''));
-    return fam({ errno: 0, show_msg: '', data: { claim_status: 'SUCCESS', claimed_point: mode.claimReward ?? 50, task_key: form.get('task_key') } });
-  }
-  if (url.pathname === '/api/genflowpro/workspace/getsessionlist') {
-    bump('sessions');
-    // Measured: this family answers with `errno` and no `status` block at all.
-    if (mode.sessionLoginRequired) {
-      res.writeHead(200, { 'content-type': 'application/json; charset=UTF-8' });
-      return res.end(JSON.stringify({ data: {}, errno: -6, newno: '', request_id: 1, server_time: 1700000830, show_msg: '未登录' }));
-    }
-    const offset = body?.offset ?? 0;
-    const size = body?.size ?? 20;
-    const all = [...allocatedChats.map((id) => sessionItem(id, 0)), ...FIXTURE_SESSIONS];
-    res.writeHead(200, { 'content-type': 'application/json; charset=UTF-8' });
-    return res.end(JSON.stringify({
-      data: { list: all.slice(offset, offset + size), total: all.length, offset, size },
-      errno: 0, newno: '', request_id: 2, server_time: 1700000830, show_msg: '',
-    }));
   }
   // ---- passport stub (login-to-add-account) ----
   // Shapes are the measured ones; docs/API.md §14 records which leg each line stands for.
@@ -428,7 +345,7 @@ process.env.KUKU_BASE_URL = `${BASE}:${stubAddr}`;
 process.env.PASSPORT_BASE_URL = `${BASE}:${stubAddr}`;
 
 const { KukuAccount, UpstreamError, parseSseBlock, cmpFrameId } = await import('../src/upstream.mjs');
-const { Pool, frameToDelta, MODEL_INDEX, flattenTasks, accountSessionKey } = await import('../src/gateway.mjs');
+const { Pool, frameToDelta, MODEL_INDEX, accountSessionKey } = await import('../src/gateway.mjs');
 const { handleChat, createApp } = await import('../src/server.mjs');
 const { loginAuthBody } = await import('../src/passport.mjs');
 
@@ -447,7 +364,7 @@ async function t(name, fn) {
 }
 function reset() {
   for (const k of Object.keys(hits)) hits[k] = 0;
-  seen.sendBodies = []; seen.sseBodies = []; seen.stokenBodies = []; seen.claimBodies = []; seen.rewardBodies = []; // cookies/userAgents stay cumulative for the end-of-suite guard
+  seen.sendBodies = []; seen.sseBodies = []; seen.stokenBodies = []; // cookies/userAgents stay cumulative for the end-of-suite guard
   // Restoring every flag at once: a test that fails halfway used to leave the stub poisoned
   // for the next one, which reads as a product regression.
   Object.assign(mode, MODE_DEFAULT);
@@ -458,7 +375,7 @@ const FAKE_STOKEN = 'Y'.repeat(64);
 const ACCT = { id: 'stub-0', alias: 'stub', priority: 0, bduss: FAKE_BDUSS, stoken: FAKE_STOKEN };
 
 function mkPool(n) {
-  const p = new Pool(Array.from({ length: n }, (_, i) => ({ ...ACCT, id: `a${i}`, priority: i })), { cooldownMs: 60_000, ...claimClock() });
+  const p = new Pool(Array.from({ length: n }, (_, i) => ({ ...ACCT, id: `a${i}`, priority: i })), { cooldownMs: 60_000 });
   for (const a of p.accounts) a.deviceId = 'dev-stub';
   return p;
 }
@@ -801,59 +718,6 @@ await t('link failure on the balance route does not condemn the account', async 
   }
 });
 
-console.log('\n== upstream conversation list ==');
-await t('the errno envelope family is parsed as success, not failure', async () => {
-  const p = mkPool(1);
-  reset();
-  const res = mockRes();
-  await createApp({ pool: p, apiKeys: [], ledger: null })(mockReq({}, '/pool/sessions', 'GET'), res);
-  assert.equal(res.statusCode, 200);
-  const a = JSON.parse(res.body).accounts[0];
-  assert.equal(a.ok, true, 'a response with errno:0 and no status block must count as success');
-  // The stub is shared across the suite, so assert shape and self-consistency, not a fixed count.
-  assert.ok(a.total >= 3, `expected at least the 3 fixture sessions, got ${a.total}`);
-  assert.equal(a.sessions.length, Math.min(a.size, a.total));
-  const s = a.sessions[0];
-  assert.equal(typeof s.title, 'string', 'titles pass through');
-  assert.equal(typeof s.is_read, 'boolean', 'upstream sends 0/1, we normalise');
-  assert.equal(typeof s.session_id, 'string');
-  assert.equal(s.status, 3);
-  assert.ok(a.sessions.some((x) => x.artifact_count === 1), 'download_list should reduce to a count');
-  assert.ok(!JSON.stringify(a.sessions).includes('data_url'), 'expiring artifact URLs must not be echoed');
-});
-await t('offset and size are forwarded upstream', async () => {
-  const p = mkPool(1);
-  const res = mockRes();
-  await createApp({ pool: p, apiKeys: [] })(mockReq({}, '/pool/sessions?offset=1&size=2', 'GET'), res);
-  const a = JSON.parse(res.body).accounts[0];
-  assert.deepEqual([a.offset, a.size], [1, 2], 'the page window must be echoed from upstream');
-  assert.equal(a.sessions.length, 2, 'and actually applied');
-  assert.ok(a.total > 2, 'paging only means something over a longer list');
-});
-await t('sessions this proxy created are flagged as continuable', async () => {
-  const p = mkPool(1);
-  reset();
-  await callChat(p, { model: 'gateway-glm-5.3-flash', messages: [{ role: 'user', content: 'make a session' }] });
-  const made = [...p.sessions.values()].map((s) => s.session_id);
-  assert.ok(made.length >= 1, 'the chat should have opened an upstream session');
-  const res = mockRes();
-  await createApp({ pool: p, apiKeys: [] })(mockReq({}, '/pool/sessions', 'GET'), res);
-  const list = JSON.parse(res.body).accounts[0].sessions;
-  const flagged = list.filter((s) => s.created_by_this_pool).map((s) => s.session_id);
-  assert.ok(flagged.length >= 1, 'our own session must be recognisable in the list');
-  assert.ok(made.some((id) => flagged.includes(id)), 'the flagged id must be the one we opened');
-  assert.ok(list.some((s) => !s.created_by_this_pool), 'client-side sessions must be visibly marked non-continuable');
-});
-await t('errno -6 on this family is a logout, and it condemns the account', async () => {
-  mode.sessionLoginRequired = true;
-  const p = mkPool(1);
-  const [r] = await p.sessionList();
-  assert.equal(r.ok, false);
-  assert.equal(r.code, -6, 'measured: /api/genflowpro/* says not-login as errno -6, not 1000004/200001');
-  assert.equal(p.accounts[0].auth_dead, true);
-  mode.sessionLoginRequired = false;
-});
-
 console.log('\n== per-request kuku metadata ==');
 await t('non-stream exposes session_id and reply_id for the console', async () => {
   const p = mkPool(1);
@@ -1082,20 +946,6 @@ await t('a QR image that never fills in is a stated failure, not an empty 200', 
   const png = await call(app, 'GET', s.json.image_path, null, { authorization: 'Bearer adm' });
   assert.equal(png.res.statusCode, 502, `expected a stated failure, got ${png.res.statusCode}`);
   assert.match(JSON.stringify(png.json), /empty/);
-});
-
-await t('an account whose chat task refuses to count says so instead of failing silently', async () => {
-  // Real case: kuku-0 held four proxied conversations over ~1h45m and daily_chat stayed
-  // UNFINISHED / claimable 0 — the desktop client's own UI showed 未完成 too.
-  const p = mkPool(1);
-  reset();
-  mode.freePointChatNeverCounts = true;
-  const out = await p.claimFreePoints({ runChat: true });
-  assert.equal(out[0].chat_turn.ran, true, 'the turn was really spent');
-  assert.deepEqual(out[0].claimed.map((c) => c.task_type), ['LOGIN'], 'the login pays; the chat still does not');
-  assert.equal(out[0].points_earned, 50);
-  assert.deepEqual(out[0].reported, ['LOGIN', 'CHAT']);
-  assert.match(out[0].notes.join(' '), /上游仍未/);
 });
 
 console.log('\n== think_mode wire type ==');
@@ -1557,197 +1407,19 @@ await t('json and streamed responses both carry CORS', async () => {
   assert.equal(st.headers['access-control-allow-origin'], '*');
 });
 
-console.log('\n== 免费积分：领取与每日定时 ==');
-const { createAutoClaim } = await import('../src/scheduler.mjs');
-const task = (key, type, status, reward, claimable) => ({
-  claimable_point: claimable, max_reward_point: reward, single_reward_point: reward,
-  task_key: key, task_name: key, task_status: status, task_type: type,
-});
-await t('flattenTasks unwinds activities -> tabs -> tasks and carries the claim pairing', () => {
-  const flat = flattenTasks({ activities: [{ activity_key: 'genflow_free_points', period_no: 4, tabs: [{ tab_key: 'daily', tasks: [task('daily_login', 'LOGIN', 'FINISHED', 50, 0), task('daily_chat', 'CHAT', 'UNFINISHED', 50, 50)] }] }] });
-  assert.equal(flat.length, 2);
-  assert.deepEqual({ k: flat[0].task_key, c: flat[0].claimable_point, r: flat[0].reward_point }, { k: 'daily_login', c: 0, r: 50 });
-  assert.equal(flat[1].claimable_point, 50, 'claimable_point is the only field that says "claim now"');
-  assert.equal(flat[1].activity_key, 'genflow_free_points');
-  assert.equal(flat[1].period_id, 4, 'rewardClaim needs period_id, which arrives as period_no');
-  assert.deepEqual(flattenTasks({}), [], 'a missing payload must not throw');
-});
-await t('GET /pool/admin/claim reads the task list without spending or writing anything', async () => {
+console.log('\n== removed maintenance routes ==');
+await t('free-point endpoints are no longer exposed', async () => {
   const p = mkPool(1);
-  const { app } = adminApp(p);
-  reset();
-  mode.freePointTasks = [task('daily_login', 'LOGIN', 'FINISHED', 50, 0), task('daily_chat', 'CHAT', 'UNFINISHED', 50, 50)];
-  const r = await call(app, 'GET', '/pool/admin/claim', null, { authorization: 'Bearer adm' });
-  assert.equal(r.res.statusCode, 200);
-  assert.equal(r.json.accounts[0].ok, true);
-  assert.equal(r.json.accounts[0].tasks.length, 2);
-  assert.equal(hits.taskComplete, 0, 'a read must never report progress');
-  assert.equal(hits.rewardClaim, 0, 'a read must never claim');
-  assert.equal(hits.sendmsg, 0, 'a read must never spend a turn');
-});
-await t('claiming pays through rewardClaim, not taskComplete', async () => {
-  const p = mkPool(1);
-  reset();
-  mode.freePointTasks = [task('daily_login', 'LOGIN', 'FINISHED', 50, 50), task('daily_chat', 'CHAT', 'UNFINISHED', 50, 0)];
-  const out = await p.claimFreePoints({});
-  assert.equal(out[0].ok, true);
-  assert.equal(out[0].claimed.length, 1, 'only the claimable task is touched');
-  assert.equal(out[0].claimed[0].task_key, 'daily_login');
-  assert.equal(out[0].claimed[0].claimed_point, 50);
-  assert.equal(out[0].claimed[0].claim_status, 'SUCCESS');
-  assert.equal(out[0].points_earned, 50, 'points come from claimed_point, not reward_point');
-  assert.equal(hits.rewardClaim, 1);
-  assert.equal(hits.taskComplete, 0, 'taskComplete must not be used to claim: it answers SUCCESS with 0 points');
-  const form = new URLSearchParams(seen.rewardBodies[0]);
-  assert.equal(form.get('task_key'), 'daily_login');
-  assert.equal(form.get('activity_key'), 'genflow_free_points');
-  assert.equal(form.get('period_id'), '4');
-  assert.equal(hits.sendmsg, 0, 'without runChat no turn may be spent');
-});
-await t('runChat reports the login, earns the chat task, then claims both', async () => {
-  const p = mkPool(1);
-  reset();
-  const out = await p.claimFreePoints({ runChat: true });
-  assert.deepEqual(out[0].reported, ['LOGIN', 'CHAT'], 'the client reports the completed conversation too');
-  assert.equal(hits.taskComplete, 2);
-  assert.deepEqual(seen.claimBodies.map((b) => new URLSearchParams(b).get('task_type')), ['LOGIN', 'CHAT']);
-  assert.equal(new URLSearchParams(seen.claimBodies[1]).get('device_id'), 'dev-stub');
-  assert.equal(hits.sendmsg, 1, 'exactly one earned conversation, no more');
-  assert.equal(out[0].chat_turn.ran, true);
-  assert.equal(out[0].claimed.length, 2);
-  assert.deepEqual(out[0].claimed.map((c) => c.task_type), ['LOGIN', 'CHAT']);
-  assert.equal(out[0].points_earned, 100);
-  assert.equal(hits.rewardClaim, 2);
-  assert.equal(out[0].tasks_after.find((t) => t.task_key === 'daily_login').task_status, 'FINISHED');
-});
-await t('a completed chat task is not earned or reported again', async () => {
-  const p = mkPool(1);
-  reset();
-  mode.freePointTasks = [task('daily_chat', 'CHAT', 'FINISHED', 50, 0)];
-  const out = await p.claimFreePoints({ runChat: true });
-  assert.equal(out[0].ok, true);
-  assert.equal(out[0].chat_turn, null);
-  assert.equal(hits.sendmsg, 0);
-  assert.equal(hits.taskComplete, 0);
-  assert.equal(hits.rewardClaim, 0);
-});
-await t('rerunning a successful claim does not spend another turn', async () => {
-  const p = mkPool(1);
-  reset();
-  const first = await p.claimFreePoints({ runChat: true });
-  assert.equal(first[0].points_earned, 100);
-  const second = await p.claimFreePoints({ runChat: true });
-  assert.equal(second[0].points_earned, 0);
-  assert.equal(second[0].chat_turn, null);
-  assert.equal(hits.sendmsg, 1);
-  assert.equal(hits.taskComplete, 2);
-  assert.equal(hits.rewardClaim, 2);
-});
-await t('a failed conversation never reports CHAT completion', async () => {
-  const p = mkPool(1);
-  reset();
-  mode.failSse = 'http500';
-  const out = await p.claimFreePoints({ runChat: true });
-  assert.equal(out[0].ok, false);
-  assert.ok(seen.claimBodies.every((b) => new URLSearchParams(b).get('task_type') !== 'CHAT'));
-});
-await t('a refused CHAT report keeps its note and still claims the login reward', async () => {
-  const p = mkPool(1);
-  reset();
-  mode.freePointChatReportRefuse = true;
-  const out = await p.claimFreePoints({ runChat: true });
-  assert.equal(out[0].ok, true);
-  assert.deepEqual(out[0].reported, ['LOGIN']);
-  assert.deepEqual(out[0].claimed.map((c) => c.task_type), ['LOGIN']);
-  assert.equal(out[0].points_earned, 50);
-  assert.match(out[0].notes.join(' '), /上报.*FAILED/);
-  assert.equal(hits.sendmsg, 1);
-});
-await t('ordinary inference never reports or claims free-point tasks', async () => {
-  const p = mkPool(1);
-  reset();
-  await p.chat({ account: p.pick(), model: { id: 'gateway-glm-5.3-flash' }, messages: [{ role: 'user', content: 'x' }] });
-  assert.equal(hits.taskComplete, 0);
-  assert.equal(hits.rewardClaim, 0);
-});
-await t('a refused claim is reported per account and does not stop the others', async () => {
-  const p = mkPool(2);
-  reset();
-  mode.freePointTasks = [task('daily_chat', 'CHAT', 'UNFINISHED', 50, 50)];
-  mode.claimRefuse = true;
-  const out = await p.claimFreePoints({});
-  assert.equal(out.length, 2);
-  assert.equal(out[0].ok, false);
-  assert.match(out[0].message, /领取失败|code=1/);
-  assert.equal(out[1].ok, false, 'both accounts must report independently');
-});
-await t('the scheduler is off by default, claims once per day, and survives a restart', async () => {
-  const p = mkPool(1);
-  reset();
-  mode.freePointTasks = [task('daily_chat', 'CHAT', 'UNFINISHED', 50, 50)];
-  const file = nodePath.join(os.tmpdir(), `kuku-claim-${process.pid}.json`);
-  const fs2 = await import('node:fs');
-  fs2.rmSync(file, { force: true });
-  try {
-    // Fake clock so the daily rule is tested instead of depending on when the suite runs.
-    let ts = new Date(2026, 9, 5, 3, 0, 0).getTime();
-    const ac = createAutoClaim({ pool: p, file, now: () => ts });
-    assert.equal(ac.state.enabled, false, 'default must be off: claiming writes to the user account');
-    assert.equal(ac.state.next_run_at, null);
-    ts = new Date(2026, 9, 5, 9, 0, 0).getTime();
-    assert.equal(await ac.tick(), null, 'a disabled scheduler must never claim on a tick');
-    assert.equal(hits.rewardClaim, 0);
-
-    ac.configure({ enabled: true, hour: 9 });
-    assert.equal(ac.state.enabled, true);
-    assert.ok(ac.state.next_run_at >= ts, 'a due run is pending the next tick');
-
-    ts = new Date(2026, 9, 5, 9, 30, 0).getTime();
-    const first = await ac.tick();
-    assert.equal(first.accounts[0].points_earned, 50);
-    assert.equal(hits.rewardClaim, 1);
-
-    ts = new Date(2026, 9, 5, 9, 45, 0).getTime();
-    assert.equal(await ac.tick(), null, 'one claim per day, not one per tick');
-    assert.equal(hits.rewardClaim, 1);
-
-    ts = new Date(2026, 9, 6, 9, 5, 0).getTime();
-    assert.equal((await ac.tick()).accounts[0].points_earned, 50);
-    assert.equal(hits.rewardClaim, 2);
-
-    const reloaded = createAutoClaim({ pool: p, file, now: () => ts });
-    assert.equal(reloaded.state.enabled, true, 'the operator switch must survive a restart');
-    assert.equal(reloaded.state.hour, 9);
-    assert.equal(reloaded.state.last_result.accounts[0].points_earned, 50);
-    // The settings file belongs to the scheduler: createFileStore.load() defaults to the account
-    // store's shape, and merging that would write "accounts": [] into a settings file.
-    const onDisk = JSON.parse(fs2.readFileSync(file, 'utf8'));
-    assert.deepEqual(Object.keys(onDisk), ['auto_claim'], 'settings.json must hold only auto_claim');
-    ac.stop();
-  } finally {
-    fs2.rmSync(file, { force: true });
+  const app = createApp({ pool: p, apiKeys: [], adminToken: 'adm' });
+  for (const [method, url] of [
+    ['GET', '/pool/admin/claim'], ['POST', '/pool/admin/claim'],
+    ['GET', '/pool/admin/auto-claim'], ['POST', '/pool/admin/auto-claim'],
+    ['POST', '/pool/admin/auto-claim/run'],
+  ]) {
+    const r = await call(app, method, url, {}, { authorization: 'Bearer adm' });
+    assert.equal(r.res.statusCode, 404, `${method} ${url}`);
   }
-});
-await t('auto-claim routes expose and toggle the scheduler', async () => {
-  const p = mkPool(1);
-  reset();
-  const file = nodePath.join(os.tmpdir(), `kuku-claim-route-${process.pid}.json`);
-  const ac = createAutoClaim({ pool: p, file });
-  const app = createApp({ pool: p, apiKeys: [], adminToken: 'adm', autoClaim: ac });
-  const off = await call(app, 'GET', '/pool/admin/auto-claim', null, { authorization: 'Bearer adm' });
-  assert.equal(off.json.enabled, false);
-  const st = await call(app, 'GET', '/pool/state', null, { authorization: 'Bearer adm' });
-  assert.equal(st.json.auto_claim.enabled, false, '/pool/state has to show it too');
-  const on = await call(app, 'POST', '/pool/admin/auto-claim', { enabled: true, hour: 7 }, { authorization: 'Bearer adm' });
-  assert.equal(on.json.auto_claim.enabled, true);
-  assert.equal(on.json.auto_claim.hour, 7);
-  const bad = await call(app, 'POST', '/pool/admin/auto-claim', { enabled: true, hour: 99 }, { authorization: 'Bearer adm' });
-  assert.equal(bad.json.auto_claim.hour, 9, 'an out-of-range hour falls back to the default');
-  const anon = await call(app, 'GET', '/pool/admin/auto-claim');
-  assert.equal(anon.res.statusCode, 401, 'the scheduler is admin-only');
-  ac.stop();
-  const fs2 = await import('node:fs');
-  fs2.rmSync(file, { force: true });
+  assert.equal(hits.sendmsg, 0, 'probing removed routes must not send model requests');
 });
 
 console.log('\n== Responses API ==');
@@ -2119,7 +1791,7 @@ await t('second models call comes from cache and still carries think_list', asyn
 
 console.log('\n== guard: we really are hitting the stub ==');
 await t('every stub endpoint was exercised', () => {
-  const need = ['alloc', 'modelList', 'sendmsg', 'sse', 'probe', 'points', 'sessions', 'homenew', 'taskComplete', 'rewardClaim', 'getapi', 'seed', 'getqrcode', 'qrimg', 'unicast', 'bdusslogin', 'stoken', 'senddpass', 'login', 'captcha'];
+  const need = ['alloc', 'modelList', 'sendmsg', 'sse', 'probe', 'points', 'getapi', 'seed', 'getqrcode', 'qrimg', 'unicast', 'bdusslogin', 'stoken', 'senddpass', 'login', 'captcha'];
   for (const k of need) assert.ok(totals[k] > 0, `stub endpoint ${k} never hit: ` + JSON.stringify(totals));
 });
 await t('stub host is the fake id space, not the real account', () => {

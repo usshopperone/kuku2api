@@ -30,10 +30,9 @@ function filters(params, allowed) {
 }
 
 // Called only after the shared administrator-token guard.
-export function databaseAdminRoute({ database, autoClaim, url, method, body }) {
-  const detail = url.pathname.match(/^\/pool\/admin\/conversations\/([^/]+)$/);
-  const names = ['/pool/admin/stats/tokens', '/pool/admin/conversations', '/pool/admin/logs', '/pool/admin/settings'];
-  if (!detail && !names.includes(url.pathname)) return null;
+export function databaseAdminRoute({ database, url, method, body }) {
+  const names = ['/pool/admin/stats/tokens', '/pool/admin/logs', '/pool/admin/settings'];
+  if (!names.includes(url.pathname)) return null;
   if (!database) return { status: 501, body: { error: { type: 'configuration_error', message: 'SQLite is not configured in this process' } } };
   try {
     if (url.pathname === '/pool/admin/settings') {
@@ -52,24 +51,14 @@ export function databaseAdminRoute({ database, autoClaim, url, method, body }) {
         database.updateSystemSettings(patch);
         database.prune();
       } else if (method !== 'GET') return { status: 405, body: { error: { message: 'Use GET or PATCH' } } };
-      return { status: 200, body: { ok: true, settings: database.systemSettings(), auto_claim: autoClaim?.state ?? { configured: false, enabled: false }, storage: { engine: 'sqlite', schema_version: 1 } } };
+      return { status: 200, body: { ok: true, settings: database.systemSettings(), storage: { engine: 'sqlite', schema_version: 1 } } };
     }
     if (method !== 'GET') return { status: 405, body: { error: { message: 'Use GET' } } };
-    if (detail) {
-      let id;
-      try { id = decodeURIComponent(detail[1]); } catch { bad('Invalid conversation identifier'); }
-      const data = database.conversation(id);
-      return data ? { status: 200, body: { ok: true, data } } : { status: 404, body: { error: { message: 'conversation not found' } } };
-    }
     if (url.pathname === '/pool/admin/stats/tokens') {
       const groupBy = url.searchParams.get('group_by') ?? 'day';
       if (!['day', 'model', 'account', 'source'].includes(groupBy)) bad('Invalid group_by');
       const filter = filters(url.searchParams, ['from', 'to', 'model', 'account', 'source', 'status']);
       return { status: 200, body: { ok: true, checked_at: new Date().toISOString(), ...database.tokenStats(filter, groupBy) } };
-    }
-    if (url.pathname === '/pool/admin/conversations') {
-      const filter = filters(url.searchParams, ['from', 'to', 'model', 'account', 'source', 'status', 'session_key', 'limit', 'offset']);
-      return { status: 200, body: { ok: true, ...database.conversations(filter) } };
     }
     return { status: 200, body: { ok: true, ...database.logs(filters(url.searchParams, ['from', 'to', 'level', 'kind', 'limit', 'offset'])) } };
   } catch (e) {

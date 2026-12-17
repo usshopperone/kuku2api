@@ -5,12 +5,11 @@ import {
   type Account,
   type AccountHealthResult,
   type AccountPointsResult,
-  type AutoClaimState,
   type PoolCooldown,
 } from '@/lib/kuku-api'
 import { toast } from 'sonner'
 
-export type UsersDialogType = 'add' | 'edit' | 'delete' | 'resequence' | 'free-points'
+export type UsersDialogType = 'add' | 'edit' | 'delete' | 'resequence'
 
 export type UsersContextType = {
   upstreamCooldowns: PoolCooldown[]
@@ -21,10 +20,6 @@ export type UsersContextType = {
     React.SetStateAction<'qr' | 'sms' | 'scnet-sms' | 'scnet-password'>
   >
   openAddDialog: (tab?: 'qr' | 'sms' | 'scnet-sms' | 'scnet-password') => void
-  openFreePointsDialog: (accountId?: string) => void
-  selectedClaimAccountId: string | null
-  setSelectedClaimAccountId: React.Dispatch<React.SetStateAction<string | null>>
-  claimAccountPoints: (accountId: string, chat?: boolean) => Promise<boolean>
   currentRow: Account | null
   setCurrentRow: React.Dispatch<React.SetStateAction<Account | null>>
   accounts: Account[]
@@ -35,11 +30,8 @@ export type UsersContextType = {
   pointsResults: Record<string, AccountPointsResult>
   totalBalancePoints: number | null
   adminEnabled: boolean
-  activeSessions: number
   apiOpen: boolean
   apiKeyCount: number
-  autoClaimState: AutoClaimState | null
-  setAutoClaimState: React.Dispatch<React.SetStateAction<AutoClaimState | null>>
   gap: boolean
   setGap: (gap: boolean) => void
   refreshAccounts: () => Promise<void>
@@ -63,17 +55,11 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useDialogState<UsersDialogType>(null)
   const [addTab, setAddTab] = useState<'qr' | 'sms' | 'scnet-sms' | 'scnet-password'>('qr')
   const [currentRow, setCurrentRow] = useState<Account | null>(null)
-  const [selectedClaimAccountId, setSelectedClaimAccountId] = useState<string | null>(null)
 
   const openAddDialog = useCallback((tab: 'qr' | 'sms' | 'scnet-sms' | 'scnet-password' = 'qr') => {
     setCurrentRow(null)
     setAddTab(tab)
     setOpen('add')
-  }, [setOpen])
-
-  const openFreePointsDialog = useCallback((accountId?: string) => {
-    setSelectedClaimAccountId(accountId || null)
-    setOpen('free-points')
   }, [setOpen])
 
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -85,10 +71,8 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
   const [pointsResults, setPointsResults] = useState<Record<string, AccountPointsResult>>({})
   const [totalBalancePoints, setTotalBalancePoints] = useState<number | null>(null)
   const [adminEnabled, setAdminEnabled] = useState(false)
-  const [activeSessions, setActiveSessions] = useState(0)
   const [apiOpen, setApiOpen] = useState(false)
   const [apiKeyCount, setApiKeyCount] = useState(0)
-  const [autoClaimState, setAutoClaimState] = useState<AutoClaimState | null>(null)
   const [gap, setGap] = useState(false)
   const accountRequest = useRef(0)
 
@@ -107,10 +91,8 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
         setGap(detectPriorityGap(accs))
       }
       setAdminEnabled(state.admin_enabled)
-      setActiveSessions(state.sessions || 0)
       setApiOpen(state.api_open ?? false)
       setApiKeyCount(state.api_key_count ?? 0)
-      setAutoClaimState(state.auto_claim ?? null)
       if (points) {
         setTotalBalancePoints(points.total_balance_points)
         const pMap: Record<string, AccountPointsResult> = {}
@@ -143,10 +125,8 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
             setGap(detectPriorityGap(accs))
           }
           setAdminEnabled(state.admin_enabled)
-          setActiveSessions(state.sessions || 0)
           setApiOpen(state.api_open ?? false)
           setApiKeyCount(state.api_key_count ?? 0)
-          setAutoClaimState(state.auto_claim ?? null)
           if (points) {
             setTotalBalancePoints(points.total_balance_points)
             const pMap: Record<string, AccountPointsResult> = {}
@@ -319,37 +299,6 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
     [resequence]
   )
 
-  const claimAccountPoints = useCallback(
-    async (accountId: string, chat = false) => {
-      try {
-        const chatLabel = chat ? '（执行微型对话）' : ''
-        toast.info(`正在为账号 ${accountId} 领取免费积分${chatLabel}...`)
-        const res = await kukuApi.claimFreePoints({ id: accountId, chat })
-        if (res.ok) {
-          const earned = res.points_earned ?? 0
-          const acct = res.accounts?.find((a) => a.id === accountId)
-          if (acct?.ok) {
-            toast.success(`账号 ${accountId} 领取成功！获得 +${earned} 积分`)
-          } else if (earned > 0) {
-            toast.warning(`账号 ${accountId} 获得 +${earned} 积分，部分任务未完成: ${acct?.notes ? String(acct.notes) : ''}`)
-          } else {
-            toast.info(`账号 ${accountId} 本次无新增可领积分: ${acct?.notes ? String(acct.notes) : '已达上限或未满足条件'}`)
-          }
-          await Promise.all([
-            refreshAccounts(),
-            runPointsCheck(accountId, { silent: true }).catch(() => {}),
-          ])
-          return true
-        }
-        return false
-      } catch (err: unknown) {
-        toast.error(`账号 ${accountId} 领取失败: ` + (err instanceof Error ? err.message : String(err)))
-        return false
-      }
-    },
-    [refreshAccounts, runPointsCheck]
-  )
-
   const contextValue = React.useMemo<UsersContextType>(
     () => ({
       upstreamCooldowns,
@@ -358,10 +307,6 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
       addTab,
       setAddTab,
       openAddDialog,
-      openFreePointsDialog,
-      selectedClaimAccountId,
-      setSelectedClaimAccountId,
-      claimAccountPoints,
       currentRow,
       setCurrentRow,
       accounts,
@@ -372,11 +317,8 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
       pointsResults,
       totalBalancePoints,
       adminEnabled,
-      activeSessions,
       apiOpen,
       apiKeyCount,
-      autoClaimState,
-      setAutoClaimState,
       gap,
       setGap,
       refreshAccounts,
@@ -394,10 +336,6 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
       addTab,
       setAddTab,
       openAddDialog,
-      openFreePointsDialog,
-      selectedClaimAccountId,
-      setSelectedClaimAccountId,
-      claimAccountPoints,
       currentRow,
       setCurrentRow,
       accounts,
@@ -408,11 +346,8 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
       pointsResults,
       totalBalancePoints,
       adminEnabled,
-      activeSessions,
       apiOpen,
       apiKeyCount,
-      autoClaimState,
-      setAutoClaimState,
       gap,
       setGap,
       refreshAccounts,

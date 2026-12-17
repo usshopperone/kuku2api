@@ -9,7 +9,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../src/database.mjs';
 import { createApp } from '../src/server.mjs';
-import { createAutoClaim } from '../src/scheduler.mjs';
 import { manage, publicFiles } from '../scripts/manage.mjs';
 import { installationState, runtimeAt, stopRuntime, launchVerified, samePath } from '../scripts/service.mjs';
 
@@ -271,17 +270,6 @@ test('runtime control requires the administrator token and the current instance 
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });
 
-test('graceful scheduler shutdown waits for the active claim and never starts another one', async () => {
-  let resolveClaim, calls = 0, finished = false;
-  const scheduler = createAutoClaim({ pool: { claimFreePoints: () => { calls++; return new Promise(resolve => { resolveClaim = resolve; }); } }, logger: { log() {} } });
-  await scheduler.stop(); assert.equal(calls, 0);
-  const running = scheduler.run();
-  const stopped = scheduler.stop().then(() => { finished = true; });
-  await new Promise(resolve => setImmediate(resolve)); assert.equal(finished, false);
-  resolveClaim([]); await running; await stopped;
-  assert.equal(finished, true); assert.equal(calls, 1); assert.equal(scheduler.state.running, false);
-});
-
 test('verified backend can be started, detected, restarted and gracefully stopped without upstream requests', async () => {
   const f = await fixture(); let first, second;
   try {
@@ -304,10 +292,10 @@ test('verified backend can be started, detected, restarted and gracefully stoppe
   }
 });
 
-test('verified stop waits for process exit even when its listener closes before background work finishes', async () => {
+test('verified stop waits for process exit while background token refresh shuts down', async () => {
   const f = await fixture(); let child;
   try {
-    put(f.root, 'src/scheduler.mjs', `export function createAutoClaim() { return { state: { enabled: false }, start() {}, stop() { return new Promise(resolve => setTimeout(resolve, 700)); } }; }`);
+    put(f.root, 'src/credential-refresh.mjs', `export function createCredentialRefresh() { return { state: { enabled: false }, start() {}, run: async () => ({}), stop() { return new Promise(resolve => setTimeout(resolve, 700)); } }; }`);
     child = await launchVerified(f.root, f.port, undefined, 15000);
     const closed = once(child, 'close');
     const initial = await runtimeAt(f.root, installationState(f.root));

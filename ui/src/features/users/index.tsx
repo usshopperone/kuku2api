@@ -11,7 +11,7 @@ import { UsersTable } from './components/users-table'
 import { TokenRefreshPanel } from './components/token-refresh-panel'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { AlertCircle, AlertTriangle, Activity, Users as UsersIcon, CheckCircle2, Clock, Coins, Gift } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Users as UsersIcon, CheckCircle2, Clock, Coins } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 
 const route = getRouteApi('/_authenticated/users/')
@@ -26,13 +26,10 @@ function UsersContent({
   const {
     accounts,
     adminEnabled,
-    activeSessions,
     totalBalancePoints,
     apiOpen,
     gap,
     resequence,
-    autoClaimState,
-    openFreePointsDialog,
   } = useUsers()
 
   const activeCount = accounts.filter(
@@ -109,20 +106,10 @@ function UsersContent({
                   ⚠️ 提示：所有账号积分均已耗尽 (等待自动重试中)
                 </AlertTitle>
                 <AlertDescription className='text-xs leading-relaxed'>
-                  当前号池内所有账号均已触发积分不足窗口（推理接口将返回 402 insufficient_balance）。新号换出 STOKEN 也可能在几分钟生效期内处于该状态。账号将在窗口结束后自动重试轮换，切勿删号重扫；您也可前往【免费积分】领取每日额度。
+                  当前号池内所有账号均已触发积分不足窗口（推理接口将返回 402 insufficient_balance）。新号换出 STOKEN 也可能在几分钟生效期内处于该状态。账号将在窗口结束后自动重试轮换。
                 </AlertDescription>
               </div>
             </div>
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => openFreePointsDialog()}
-              disabled={!adminEnabled}
-              className='border-amber-600 bg-background text-amber-800 hover:bg-amber-100 dark:hover:bg-amber-950 mt-2 sm:mt-0 gap-1.5'
-            >
-              <Gift size={14} className='text-amber-500' />
-              <span>前往领取免费积分</span>
-            </Button>
           </Alert>
         )}
 
@@ -187,32 +174,6 @@ function UsersContent({
             </div>
           )}
 
-          {/* Auto Claim State badge (from /pool/state) */}
-          <div
-            onClick={() => {
-              if (adminEnabled) {
-                openFreePointsDialog()
-              }
-            }}
-            className={`flex items-center gap-1.5 rounded-md border bg-card px-2.5 py-1 text-muted-foreground shadow-xs transition-colors ${
-              adminEnabled ? 'cursor-pointer hover:border-primary/50' : 'cursor-default opacity-80'
-            }`}
-            title={adminEnabled ? '点击打开免费积分管理面板' : '服务端未开启管理端 (未配置 ADMIN_TOKEN)'}
-          >
-            <Gift size={14} className={autoClaimState?.enabled ? 'text-amber-500' : 'text-muted-foreground'} />
-            <span>每日自动领积分:</span>
-            <span className={`font-semibold ${autoClaimState?.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
-              {autoClaimState?.enabled
-                ? `开启 (${(autoClaimState.hour ?? 9).toString().padStart(2, '0')}:00${autoClaimState.next_run_at ? ` · 下次 ${new Date(autoClaimState.next_run_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''})`
-                : '关闭'}
-            </span>
-          </div>
-
-          <div className='flex items-center gap-1.5 rounded-md border bg-card px-2.5 py-1 text-muted-foreground shadow-xs'>
-            <Activity size={14} className='text-blue-500' />
-            <span>持久化会话数:</span>
-            <span className='font-semibold text-foreground'>{activeSessions}</span>
-          </div>
         </div>
 
         <TokenRefreshPanel />

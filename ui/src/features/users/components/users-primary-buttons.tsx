@@ -1,11 +1,10 @@
-import { RefreshCw, Stethoscope, RotateCcw, ListOrdered, Plus, AlertCircle, Coins, Gift } from 'lucide-react'
+import { RefreshCw, Stethoscope, RotateCcw, ListOrdered, Plus, AlertCircle, Coins } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useUsers } from './users-provider'
 
 export function UsersPrimaryButtons() {
   const {
     openAddDialog,
-    openFreePointsDialog,
     refreshAccounts,
     runHealthCheck,
     runPointsCheck,
@@ -21,18 +20,6 @@ export function UsersPrimaryButtons() {
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
-      <Button
-        variant='outline'
-        size='sm'
-        onClick={() => openFreePointsDialog()}
-        disabled={!adminEnabled}
-        title={!adminEnabled ? adminNotice : '管理每日免费积分领取与定时任务'}
-        className='gap-1.5 border-amber-500/40 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/40 font-semibold'
-      >
-        <Gift size={15} className='text-amber-500' />
-        <span>免费积分</span>
-      </Button>
-
       <Button
         variant='outline'
         size='sm'

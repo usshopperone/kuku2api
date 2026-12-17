@@ -283,7 +283,7 @@ test('backend restarts use the SQLite port and allow a temporary PORT override',
     cpSync(path.join(ROOT, 'src'), path.join(root, 'src'), { recursive: true });
     cpSync(path.join(ROOT, 'scripts'), path.join(root, 'scripts'), { recursive: true });
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'kuku2api', type: 'module' }));
-    const env = directEnvironment({ ...process.env, PORT: undefined, ADMIN_TOKEN: '', AUTO_CLAIM: '0', DATABASE_FILE: path.join(root, 'data/kukuai.sqlite') });
+    const env = directEnvironment({ ...process.env, PORT: undefined, ADMIN_TOKEN: '', DATABASE_FILE: path.join(root, 'data/kukuai.sqlite') });
     const savedPort = await freePort(), temporaryPort = await freePort();
     const install = spawnSync(process.execPath, [path.join(root, 'scripts/install.mjs'), '--backend-only', '--no-start', '--port', String(savedPort)], { cwd: root, env, encoding: 'utf8' });
     assert.equal(install.status, 0);

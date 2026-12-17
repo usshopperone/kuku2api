@@ -28,7 +28,7 @@ test('quiet installer exits after verified startup and the detached service surv
     const result = spawnSync(process.execPath, [path.join(root, 'scripts/install.mjs'), '--backend-only', '--port', String(port), '--lang', 'en'], {
       cwd: root, timeout: 15000, encoding: 'utf8', windowsHide: true,
       env: { ...process.env, KUKU_INSTALLER_QUIET: '1', KUKU_INSTALLER_SUMMARY: '1', LISTEN_HOST: '127.0.0.1',
-        DATABASE_FILE: path.join(root, 'data/kukuai.sqlite'), ADMIN_TOKEN: 'background-test-admin', AUTO_CLAIM: '0' },
+        DATABASE_FILE: path.join(root, 'data/kukuai.sqlite'), ADMIN_TOKEN: 'background-test-admin' },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^Installation complete\. Service is running in the background\.\r?\nConsole address:/);

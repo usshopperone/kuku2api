@@ -1,12 +1,10 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { Link } from '@tanstack/react-router'
 import {
   Package,
   Crown,
   Search,
-  ArrowRight,
   RefreshCw,
   Coins,
 } from 'lucide-react'
@@ -17,7 +15,7 @@ import { ConfigDrawer } from '@/components/config-drawer'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { toast } from 'sonner'
 import { kukuApi, type ModelItem } from '@/lib/kuku-api'
 
@@ -220,31 +218,6 @@ export function Apps() {
                     </div>
                   </CardContent>
 
-                  <CardFooter className='pt-0 border-t border-border/40 mt-auto'>
-                    {isVip ? (
-                      <Button
-                        variant='ghost'
-                        size='sm'
-                        disabled
-                        className='w-full mt-3 justify-between text-xs opacity-50 cursor-not-allowed'
-                      >
-                        <span>VIP 专属 (当前不可用)</span>
-                        <Crown size={13} className='text-amber-500' />
-                      </Button>
-                    ) : (
-                      <Button
-                        asChild
-                        variant='ghost'
-                        size='sm'
-                        className='w-full mt-3 justify-between text-xs hover:bg-primary/10 hover:text-primary'
-                      >
-                        <Link to='/chats' search={{ model: model.id }}>
-                          <span>在对话中调用</span>
-                          <ArrowRight size={14} />
-                        </Link>
-                      </Button>
-                    )}
-                  </CardFooter>
                 </Card>
               )
             })}

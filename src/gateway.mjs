@@ -55,32 +55,6 @@ function mapFinish(u) {
   return r;
 }
 
-// freepoint/homenew nests three deep (activities -> tabs -> tasks); every caller wants the flat
-// list, and `claimable_point` is the only field that says "claimable now".
-export function flattenTasks(data) {
-  const out = [];
-  for (const activity of data?.activities ?? []) {
-    for (const tab of activity?.tabs ?? []) {
-      for (const t of tab?.tasks ?? []) {
-        out.push({
-          activity_key: activity.activity_key ?? null,
-          // rewardClaim needs this exact pairing; it arrives as period_no and is sent as period_id.
-          period_id: Number(activity.period_no ?? 0),
-          tab_key: tab.tab_key ?? null,
-          task_key: t.task_key ?? null,
-          task_name: t.task_name ?? null,
-          task_type: t.task_type ?? null,
-          task_status: t.task_status ?? null,
-          reward_point: Number(t.single_reward_point ?? 0),
-          max_reward_point: Number(t.max_reward_point ?? 0),
-          claimable_point: Number(t.claimable_point ?? 0),
-        });
-      }
-    }
-  }
-  return out;
-}
-
 export function messagesToText(messages) {  const turns = messages
     .filter((m) => typeof m.content === 'string' && m.content.length)
     .map((m) => `${m.role}: ${m.content}`);
@@ -102,7 +76,7 @@ export function makeChunk(id, created, model, delta, finish_reason = null) {
 }
 
 export class Pool {
-  constructor(accounts = [], { cooldownMs = 5 * 60_000, authCooldownMs = 60 * 60_000, balanceRetryMs = 10 * 60_000, sessionStore = null, database = null, logger = console, claimNow = () => performance.now(), claimWait = (ms) => new Promise(resolve => setTimeout(resolve, ms)), agentContinuation = false } = {}) {
+  constructor(accounts = [], { cooldownMs = 5 * 60_000, authCooldownMs = 60 * 60_000, balanceRetryMs = 10 * 60_000, sessionStore = null, database = null, logger = console, agentContinuation = false } = {}) {
     this.agentContinuations = new AgentContinuations({ enabled: agentContinuation });
     this.database = database;
     this.logger = logger;
@@ -115,10 +89,6 @@ export class Pool {
     this.activeAccounts = new Map();
     this.credentialRefreshes = new Map();
     this.recovery = createPoolRecovery(this);
-    this.claimQueueKey = Symbol('free-point claims');
-    this.nextClaimAt = 0;
-    this.claimNow = claimNow;
-    this.claimWait = claimWait;
     this.sessions = new Map();
     this.sessionStore = sessionStore;
     // Upstream history lives on the session_id, not in our process: without restoring the
@@ -373,148 +343,6 @@ export class Pool {
     return out;
   }
 
-  // Free-point tasks. Reading is free; `claimFreePoints` is a WRITE on the Baidu account, so it
-  // is only reachable from an explicit admin route or an operator-enabled schedule.
-  // Measured shape: data.activities[].tabs[].tasks[] where `claimable_point > 0` — not
-  // `task_status` — is what says "this can be claimed right now".
-  async freePointTasks({ only = null } = {}) {
-    const targets = (only ? this.accounts.filter((a) => a.id === only || a.alias === only) : this.accounts).filter((a) => (a.platform ?? 'baidu') === 'baidu');
-    const out = [];
-    for (const a of targets) {
-      const rec = { id: a.id, alias: a.alias, ok: false, code: null, message: '', tasks: [] };
-      try {
-        rec.tasks = flattenTasks(await a.client.freePointHome());
-        rec.ok = true;
-      } catch (e) {
-        rec.code = e.code ?? null;
-        rec.message = String(e.message ?? e).slice(0, 120);
-        if (this.isAuthFailure(e)) this.markAuthDead(a);
-        else if (e.network) rec.unreachable = true;
-      }
-      out.push(rec);
-    }
-    return out;
-  }
-
-  // Claim everything currently claimable. With `runChat`, an unclaimable CHAT task is earned
-  // first by spending one low-thinking turn, then explicitly reporting its completion.
-  // The official client reports CHAT on GenerateComplete. A proxied conversation alone does
-  // not report progress: only this explicit earn-and-claim flow may do that write.
-  scheduleClaim(fn) {
-    // One process-wide pool queue covers batches, single-account requests and the scheduler.
-    // Wait after completion, so a slow paid turn cannot overlap the next account's work.
-    return this.serialize(this.claimQueueKey, async () => {
-      while (this.claimNow() < this.nextClaimAt) await this.claimWait(this.nextClaimAt - this.claimNow());
-      try { return await fn(); }
-      finally { this.nextClaimAt = this.claimNow() + 15_000; }
-    });
-  }
-
-  async claimFreePoints({ only = null, runChat = false, chatModel = 'gateway-glm-5.3-flash', chatText = '请只回复 OK，不要调用工具或执行任何任务。' } = {}) {
-    const targets = (only ? this.accounts.filter((a) => a.id === only || a.alias === only) : this.accounts).filter((a) => (a.platform ?? 'baidu') === 'baidu');
-    const out = [];
-    for (const target of targets) {
-      out.push(await this.scheduleClaim(() => this.withAccountWork(target.id, async () => {
-        const rec = { id: target.id, alias: target.alias, ok: false, points_earned: 0, claimed: [], reported: [], chat_turn: null, notes: [], code: null, message: '' };
-        // Accounts may be removed or credentials refreshed while this job waits in the queue.
-        const a = this.accounts.find(a => a.id === target.id && a.upstream_user_id === target.upstream_user_id);
-        if (!a) { rec.message = '账号已删除或身份已变更，已跳过领取'; return rec; }
-        try {
-          let tasks = flattenTasks(await a.client.freePointHome());
-          if (runChat) {
-            // The client reports its own daily login through taskComplete; mirror that so the
-            // task becomes claimable. rewardClaim is what actually pays, taskComplete never does.
-            const login = tasks.find((t) => t.task_type === 'LOGIN' && t.task_status !== 'FINISHED');
-            if (login && Number(login.claimable_point) <= 0) {
-              await a.client.claimTask({ task_type: 'LOGIN', device_id: a.deviceId });
-              rec.reported.push('LOGIN');
-              tasks = flattenTasks(await a.client.freePointHome());
-            }
-            // A CHAT task only becomes claimable after a real conversation, so earn it first.
-            const chatTask = tasks.find((t) => t.task_type === 'CHAT');
-            if (chatTask && chatTask.task_status !== 'FINISHED' && Number(chatTask.claimable_point) <= 0 && a.balance_dead_until <= Date.now()) {
-              const turn = await this.chat({
-                account: a,
-                model: { id: chatModel },
-                messages: [{ role: 'user', content: chatText }],
-                think_mode: 1,
-                source: 'claim',
-                // Reward earning is one short standalone turn; old paused tool workflows must
-                // never be resumed by today's claim or pollute its completion events.
-                sessionKey: `claim:${a.id}:${crypto.randomUUID()}`,
-              });
-              rec.chat_turn = { ran: true, consume_points: turn.consume_points ?? null };
-              // Report only after a successful turn; taskComplete is progress, rewardClaim pays.
-              const report = await a.client.claimTask({ task_type: 'CHAT', device_id: a.deviceId });
-              if (report?.complete_status === 'SUCCESS') rec.reported.push('CHAT');
-              else rec.notes.push(`对话已完成，但上游对话任务上报未成功（${report?.complete_status ?? 'unknown'}）`);
-              tasks = flattenTasks(await a.client.freePointHome());
-              const after = tasks.find((t) => t.task_type === 'CHAT');
-              if (after && Number(after.claimable_point) <= 0) {
-                rec.notes.push(`已完成一轮对话并尝试上报，但上游仍未把 ${after.task_key} 计入可领；请稍后刷新任务列表，不要重复发送对话`);
-              }
-            }
-          }
-          for (const t of tasks.filter((x) => Number(x.claimable_point) > 0)) {
-            const r = await a.client.claimReward({ activity_key: t.activity_key, period_id: t.period_id, task_key: t.task_key });
-            if (r?.claim_status !== 'SUCCESS') throw new UpstreamError(`reward claim ${t.task_key} failed: ${r?.claim_status ?? 'unknown'}`);
-            rec.claimed.push({
-              task_key: t.task_key,
-              task_type: t.task_type,
-              claimed_point: Number(r?.claimed_point ?? 0),
-              claim_status: r?.claim_status ?? null,
-            });
-            rec.points_earned += Number(r?.claimed_point) || 0;
-          }
-          rec.ok = true;
-          rec.tasks_after = flattenTasks(await a.client.freePointHome().catch(() => ({})));
-        } catch (e) {
-          rec.code = e.code ?? null;
-          rec.message = String(e.message ?? e).slice(0, 160);
-          if (this.isAuthFailure(e)) this.markAuthDead(a);
-          else if (this.isInsufficientBalance(e)) this.markBalanceDead(a);
-          else if (e.network) rec.unreachable = true;
-        }
-        return rec;
-      })));
-    }
-    return out;
-  }
-
-  // The upstream conversation list. Titles are the user's real conversation names, so this
-  // stays an explicit, opt-in read — never called from the inference path.
-  async sessionList({ only = null, offset = 0, size = 20 } = {}) {    const targets = (only ? this.accounts.filter((a) => a.id === only || a.alias === only) : this.accounts).filter((a) => (a.platform ?? 'baidu') === 'baidu');
-    const out = [];
-    for (const a of targets) {
-      const rec = { id: a.id, alias: a.alias, ok: false, code: null, message: '', offset, size, total: 0, sessions: [] };
-      try {
-        const d = await a.client.sessionList({ offset, size });
-        a.auth_dead = false;
-        rec.ok = true;
-        rec.total = Number(d.total ?? 0);
-        rec.offset = Number(d.offset ?? offset);
-        rec.size = Number(d.size ?? size);
-        rec.sessions = (d.list ?? []).map((x) => ({
-          session_id: x.session_id,
-          title: x.title ?? '',
-          status: Number(x.status ?? 0),
-          session_type: Number(x.session_type ?? 0),
-          is_read: Number(x.is_read ?? 0) === 1,
-          ctime: Number(x.ctime ?? 0),
-          mtime: Number(x.mtime ?? 0),
-          // download_list carries expiring data_url values; only the count is useful here.
-          artifact_count: Array.isArray(x.download_list) ? x.download_list.length : 0,
-        }));
-      } catch (e) {
-        rec.code = e.code ?? null;
-        rec.message = String(e.message ?? e).slice(0, 120);
-        if (this.isAuthFailure(e)) this.markAuthDead(a);
-        else if (e.network) rec.unreachable = true;
-      }
-      out.push(rec);
-    }
-    return out;
-  }
   async refreshModelIndex(account, { force = false } = {}) {
     // A typo'd model id must not cost one upstream round trip per request.
     if (!force && MODEL_INDEX.size && Date.now() - lastIndexFetch < INDEX_REFRESH_MS) return;

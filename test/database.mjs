@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { openDatabase, createDatabaseLogger } from '../src/database.mjs';
 import { resolveAdminToken } from '../src/admin-token.mjs';
 import { createKeyRing } from '../src/store.mjs';
-import { createAutoClaim } from '../src/scheduler.mjs';
 import { Pool, accountSessionKey } from '../src/gateway.mjs';
 import { createApp } from '../src/server.mjs';
 
@@ -49,9 +48,8 @@ test('reopening databases preserves existing thirty-day and unlimited log retent
 function appFor(database) {
   const pool = new Pool([fakeAccount], { database, sessionStore: database.store('sessions'), logger: silent });
   const logger = createDatabaseLogger(database, { secrets: () => ['fake-admin', 'FAKE-BDUSS', 'FAKE-STOKEN'], consoleOutput: silent });
-  const autoClaim = createAutoClaim({ pool, store: database.store('settings'), logger });
-  const app = createApp({ pool, database, logger, autoClaim, adminToken: 'fake-admin', ledger: database.ledger });
-  return { app, pool, autoClaim };
+  const app = createApp({ pool, database, logger, adminToken: 'fake-admin', ledger: database.ledger });
+  return { app, pool };
 }
 async function call(app, method, url, body = null, headers = { 'x-admin-token': 'fake-admin' }, { disconnect = false } = {}) {
   const req = { method, url, headers, async *[Symbol.asyncIterator]() { if (body != null) yield Buffer.from(JSON.stringify(body)); } };
@@ -154,11 +152,10 @@ test('invalid private database JSON refuses reads without quoting the secret', (
   database.sql.prepare('INSERT INTO settings(key,value) VALUES (?,?)').run('admin', 'PRIVATE-INVALID-SECRET');
   assert.throws(() => resolveAdminToken({ store: database.store('admin'), envToken: '', logger: silent }), (e) => !e.message.includes('PRIVATE-INVALID-SECRET'));
   database.sql.prepare('INSERT INTO settings(key,value) VALUES (?,?)').run('settings', 'PRIVATE-BAD-SCHEDULER');
-  assert.throws(() => createAutoClaim({ pool: {}, store: database.store('settings'), logger: silent }), (e) => !e.message.includes('PRIVATE-BAD-SCHEDULER'));
   assert.equal(database.sql.prepare("SELECT value FROM settings WHERE key='settings'").get().value, 'PRIVATE-BAD-SCHEDULER');
 });
 
-test('SQLite keys, administrator token, scheduler settings and session state survive reopen', (t) => {
+test('SQLite keys, administrator token and session state survive reopen', (t) => {
   const root = fixture(t);
   let database = openDatabase({ root });
   const ring = createKeyRing({ store: database.store('keys') });
@@ -169,15 +166,12 @@ test('SQLite keys, administrator token, scheduler settings and session state sur
   const pool = new Pool([fakeAccount], { sessionStore: database.store('sessions') });
   pool.sessions.set(accountSessionKey('fake', 'key'), { session_id: 'session', client_session_id: 'client', turn: 3, account: 'fake', logical_key: 'key', upstream_user_id: null });
   pool.persistSessions();
-  const scheduler = createAutoClaim({ pool, store: database.store('settings') });
-  scheduler.configure({ enabled: false, hour: 13 });
   database.updateSystemSettings({ site_name: 'Saved Name' });
   database.close();
   database = openDatabase({ root });
   assert.equal(createKeyRing({ store: database.store('keys') }).ok(issued.key), true);
   assert.equal(resolveAdminToken({ store: database.store('admin'), envToken: '', logger: { log() { assert.fail('secret printed again'); } } }), admin);
   assert.equal(new Pool([fakeAccount], { sessionStore: database.store('sessions') }).sessions.get(accountSessionKey('fake', 'key')).turn, 3);
-  assert.equal(createAutoClaim({ pool, store: database.store('settings') }).state.hour, 13);
   assert.equal(database.systemSettings().site_name, 'Saved Name');
   database.close();
 });
@@ -290,19 +284,13 @@ test('failed paid attempts retain observed partial output, tokens and point cost
   assert.equal(database.conversation(database.conversations().data[0].id).output_text, 'hello');
 });
 
-test('cancelled turns and explicit reward conversations are recorded with distinct statuses and sources', async (t) => {
+test('cancelled API turns are recorded without a second account retry', async (t) => {
   const database = memory(t);
   const { pool } = appFor(database);
   fakeUpstream(pool);
   await pool.chat({ account: pool.accounts[0], model: { id: 'fake-model' }, messages: [{ role: 'user', content: 'cancel' }] }, () => {}, { aborted: true });
   assert.equal(database.tokenStats().summary.cancelled, 1);
-  const client = pool.accounts[0].client;
-  let ready = false, paid = false;
-  client.freePointHome = async () => ({ activities: [{ activity_key: 'daily', period_no: 1, tabs: [{ tasks: [{ task_type: 'CHAT', task_key: 'daily_chat', task_status: paid ? 'FINISHED' : 'UNFINISHED', claimable_point: ready && !paid ? 50 : 0 }] }] }] });
-  client.claimTask = async () => { ready = true; return { complete_status: 'SUCCESS' }; };
-  client.claimReward = async () => { paid = true; return { claim_status: 'SUCCESS', claimed_point: 50 }; };
-  assert.equal((await pool.claimFreePoints({ runChat: true, chatModel: 'fake-model' }))[0].points_earned, 50);
-  assert.equal(database.tokenStats({ source: 'claim' }).summary.attempts, 1);
+  assert.equal(database.tokenStats().summary.attempts, 1);
 });
 
 test('a disconnected streaming client records a cancelled turn and an HTTP 499 log without another account retry', async (t) => {
@@ -340,25 +328,20 @@ test('token statistics filter and group without SQL injection or fabricated usag
 test('every new administrator API rejects anonymous and ordinary-key requests', async (t) => {
   const database = memory(t);
   const { app } = appFor(database);
-  for (const endpoint of ['stats/tokens', 'conversations', 'conversations/missing', 'logs', 'settings']) {
+  for (const endpoint of ['stats/tokens', 'logs', 'settings']) {
     assert.equal((await call(app, 'GET', '/pool/admin/' + endpoint, null, {})).status, 401);
     assert.equal((await call(app, 'GET', '/pool/admin/' + endpoint, null, { 'x-api-key': 'user-key' })).status, 401);
   }
 });
 
-test('statistics, history detail and logs endpoints paginate and validate dates and filters', async (t) => {
+test('statistics and logs endpoints paginate and validate dates and filters', async (t) => {
   const database = memory(t);
   const { app } = appFor(database);
   database.recordTurn({ id: 'one', model: 'fake-model', account: 'fake', messages: [{ role: 'user', content: 'old prompt' }] });
   database.recordTurn({ id: 'two', model: 'fake-model', account: 'fake' });
-  const page = await call(app, 'GET', '/pool/admin/conversations?limit=1&offset=1');
-  assert.equal(page.json.total, 2); assert.equal(page.json.data.length, 1);
-  assert.equal((await call(app, 'GET', '/pool/admin/conversations/one')).json.data.messages[0].content, 'old prompt');
-  assert.equal((await call(app, 'GET', '/pool/admin/conversations/missing')).status, 404);
   assert.equal((await call(app, 'GET', '/pool/admin/stats/tokens?group_by=model')).json.summary.attempts, 2);
-  for (const query of ['limit=0', 'offset=-1', 'from=no-date', 'from=2026-02-30', 'from=2026-10-03&to=2026-10-02', 'status=bad']) {
-    assert.equal((await call(app, 'GET', '/pool/admin/conversations?' + query)).status, 400);
-  }
+  for (const query of ['from=no-date', 'from=2026-02-30', 'from=2026-10-03&to=2026-10-02', 'status=bad'])
+    assert.equal((await call(app, 'GET', '/pool/admin/stats/tokens?' + query)).status, 400);
   assert.equal((await call(app, 'GET', '/pool/admin/stats/tokens?group_by=bad')).status, 400);
   assert.equal((await call(app, 'GET', '/pool/admin/logs?level=bad')).status, 400);
   assert.ok((await call(app, 'GET', '/pool/admin/logs?limit=1')).json.total > 0);
@@ -374,14 +357,6 @@ test('settings patches are validated before changing any field and persist witho
   assert.equal(saved.json.settings.site_name, 'Saved Name');
   assert.ok(!saved.body.includes('kuku-admin-'));
   assert.equal((await call(app, 'PATCH', '/pool/admin/settings', { adminToken: 'no' })).status, 400);
-});
-
-test('failed scheduler database writes cannot activate an unsaved automatic claiming configuration', () => {
-  const store = { load: () => ({ auto_claim: { enabled: false, hour: 9 } }), save() { throw new Error('fake disk failure'); } };
-  const scheduler = createAutoClaim({ pool: {}, store, logger: silent });
-  assert.throws(() => scheduler.configure({ enabled: true, hour: 12 }));
-  assert.equal(scheduler.state.enabled, false);
-  assert.equal(scheduler.state.hour, 9);
 });
 
 test('operational logs redact cookies, bearer tokens and known secrets and never record request payloads or queries', async (t) => {

@@ -8,7 +8,6 @@ import { normalizeInput, buildResponse, newResponseId, resolveThink, EFFORT_TO_T
 import { deriveSessionKey } from './gateway.mjs';
 import { createAccountManager } from './accounts.mjs';
 import { createLoginManager } from './logins.mjs';
-import { createAutoClaim } from './scheduler.mjs';
 import { createCredentialRefresh } from './credential-refresh.mjs';
 import { resolveAdminToken } from './admin-token.mjs';
 import { openDatabase, createDatabaseLogger } from './database.mjs';
@@ -52,9 +51,9 @@ function json(res, status, obj, headers = {}) {
   res.end(body);
 }
 
-// Legal JSON whitespace keeps long batches alive through reverse-proxy idle timeouts.
-// A disconnected browser must not cancel/replay a claim that may already have paid points.
-export async function claimJson(res, work) {
+// Legal JSON whitespace keeps long upstream operations alive through reverse-proxy idle timeouts.
+// Disconnecting a client must not cancel/replay an upstream operation already in flight.
+export async function longOperationJson(res, work) {
   let started = false;
   const timer = setInterval(() => {
     if (res.destroyed || res.writableEnded) return;
@@ -65,7 +64,12 @@ export async function claimJson(res, work) {
     res.write(' ');
   }, 10_000);
   timer.unref?.();
-  const stop = () => clearInterval(timer);
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+  };
   res.once?.('close', stop);
   try {
     const result = await work();
@@ -696,11 +700,11 @@ export async function handleResponses(pool, req, res, body, ledger, opts = {}) {
   json(res, 200, final);
 }
 
-export function createApp({ pool, apiKeys = [], adminToken = '', store = null, deviceId = '', ledger = null, keyRing = null, autoClaim = null, database = null, logger = console, runtime = null, allowUnkeyedModels = true, uiDirectory = path.join(ROOT, 'ui', 'dist') }) {
+export function createApp({ pool, apiKeys = [], adminToken = '', store = null, deviceId = '', ledger = null, keyRing = null, database = null, logger = console, runtime = null, allowUnkeyedModels = true, uiDirectory = path.join(ROOT, 'ui', 'dist') }) {
   let credentialRefresh;
   const keys = keyRing ?? createKeyRing({ envKeys: apiKeys });
   const serveUi = createStaticUi(uiDirectory);
-  const adminReadPaths = new Set(['/pool/state', '/pool/health', '/pool/points', '/pool/sessions', '/v1/models']);
+  const adminReadPaths = new Set(['/pool/state', '/pool/health', '/pool/points', '/v1/models']);
   const authed = (req) => {
     // Unkeyed single-user mode is permitted only for a loopback-bound server.
     if (keys.count() === 0) return allowUnkeyedModels;
@@ -789,7 +793,7 @@ export function createApp({ pool, apiKeys = [], adminToken = '', store = null, d
         setImmediate(() => runtime.shutdown());
         return;
       }
-      const databaseRoute = databaseAdminRoute({ database, autoClaim, url, method: req.method, body });
+      const databaseRoute = databaseAdminRoute({ database, url, method: req.method, body });
       if (databaseRoute) return json(res, databaseRoute.status, databaseRoute.body);
 
       if (url.pathname === '/pool/admin/accounts' && req.method === 'POST') {
@@ -967,37 +971,6 @@ export function createApp({ pool, apiKeys = [], adminToken = '', store = null, d
         return json(res, 200, { ok: true, keys: keys.list(), api_now_unauthenticated: allowUnkeyedModels && keys.count() === 0 });
       }
 
-      // ---- 免费积分（读取免费，领取是对账号的写操作）----
-      if (url.pathname === '/pool/admin/claim' && req.method === 'GET') {
-        const only = url.searchParams.get('account');
-        return json(res, 200, { accounts: await pool.freePointTasks({ only }) });
-      }
-
-      if (url.pathname === '/pool/admin/claim' && req.method === 'POST') {
-        const only = body.id ?? body.account ?? null;
-        // `chat` earns the CHAT task by spending one minimal turn; off unless asked for.
-        return claimJson(res, async () => {
-          const out = await pool.claimFreePoints({ only, runChat: !!body.chat, chatModel: body.model ?? undefined, chatText: body.text ?? undefined });
-          logger.log('manual claim:', JSON.stringify(out.map((a) => ({ id: a.id, ok: a.ok, points_earned: a.points_earned, reported: a.reported, notes: a.notes, code: a.code }))));
-          return { ok: true, accounts: out, points_earned: out.reduce((n, a) => n + (a.points_earned ?? 0), 0) };
-        });
-      }
-
-      if (url.pathname === '/pool/admin/auto-claim' && req.method === 'GET') {
-        if (!autoClaim) return json(res, 200, { configured: false, enabled: false });
-        return json(res, 200, { configured: true, ...autoClaim.state });
-      }
-
-      if (url.pathname === '/pool/admin/auto-claim' && req.method === 'POST') {
-        if (!autoClaim) return openError(res, 501, 'the scheduler is not configured in this process');
-        return json(res, 200, { ok: true, auto_claim: autoClaim.configure(body) });
-      }
-
-      if (url.pathname === '/pool/admin/auto-claim/run' && req.method === 'POST') {
-        if (!autoClaim) return openError(res, 501, 'the scheduler is not configured in this process');
-        return claimJson(res, async () => ({ ok: true, result: await autoClaim.run() }));
-      }
-
       if (url.pathname === '/pool/admin/token-refresh') {
         if (req.method === 'GET') return json(res, 200, { ok: true, token_refresh: credentialRefresh.state });
         if (req.method !== 'POST') return openError(res, 405, 'Use GET or POST');
@@ -1007,7 +980,7 @@ export function createApp({ pool, apiKeys = [], adminToken = '', store = null, d
       if (url.pathname === '/pool/admin/token-refresh/run' && req.method === 'POST') {
         if (Object.keys(body).some(k => k !== 'id') || (body.id !== undefined && typeof body.id !== 'string')) return openError(res, 400, 'Only optional id:string is accepted');
         if (body.id !== undefined && !pool.accounts.some(a => a.id === body.id || a.alias === body.id)) return openError(res, 404, 'unknown account');
-        return claimJson(res, async () => ({ ok: true, result: await credentialRefresh.run({ only: body.id ?? null }) }));
+        return longOperationJson(res, async () => ({ ok: true, result: await credentialRefresh.run({ only: body.id ?? null }) }));
       }
 
       return openError(res, 404, 'not found');
@@ -1128,8 +1101,6 @@ export function createApp({ pool, apiKeys = [], adminToken = '', store = null, d
         // The UI needs to be able to say "this server is currently unauthenticated".
         api_open: allowUnkeyedModels && keys.count() === 0,
         api_key_count: keys.count(),
-        // Scheduler state is not secret and the UI has to show whether daily claiming is on.
-        auto_claim: autoClaim ? autoClaim.state : { configured: false, enabled: false },
       });
     }
 
@@ -1148,20 +1119,6 @@ export function createApp({ pool, apiKeys = [], adminToken = '', store = null, d
         total_balance_points: results.reduce((s, r) => s + (r.balance_points ?? 0), 0),
         accounts: results,
       });
-    }
-
-    if (url.pathname === '/pool/sessions') {
-      const only = url.searchParams.get('account');
-      const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0);
-      const size = Math.min(Math.max(Number(url.searchParams.get('size')) || 20, 1), 50);
-      const results = await pool.sessionList({ only, offset, size });
-      // Only sessions we created are continuable through this proxy (we allocate our own
-      // session_id and key history by sessionKey); the rest are visible but read-only here.
-      const ours = new Set([...pool.sessions.values()].map((s) => s.session_id).filter(Boolean));
-      if (ledger?.sessionIds) for (const id of ledger.sessionIds()) ours.add(id);
-      else for (const r of ledger?.list?.() ?? []) if (r.session_id) ours.add(r.session_id);
-      for (const r of results) for (const s of r.sessions) s.created_by_this_pool = ours.has(s.session_id);
-      return json(res, 200, { checked_at: new Date().toISOString(), accounts: results });
     }
 
     openError(res, 404, 'not found');
@@ -1210,19 +1167,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const pool = new Pool(loaded.accounts, { sessionStore: database.store('sessions'), database, logger, agentContinuation: process.env.NATIVE_AGENT_CONTINUATION !== '0' });
   for (const a of pool.accounts) a.deviceId = deviceId;
   const ledger = database.ledger;
-  // Daily free-point claiming stays OFF unless the operator turned it on in SQLite or
-  // explicitly asked for it at boot with AUTO_CLAIM=1. It writes to the Baidu account and spends
-  // one real turn per account, so it must never be a surprise background behaviour.
-  const autoClaim = createAutoClaim({ pool, store: database.store('settings'), logger, envEnabled: process.env.AUTO_CLAIM === '1' });
   let server;
   let stopping = false;
   const pendingRequests = new Set();
   const shutdown = () => {
     if (stopping) return;
     stopping = true;
-    const pendingClaim = autoClaim.stop(), pendingRefresh = app.credentialRefresh.stop(), pendingNative = pool.agentContinuations.close(); clearInterval(pruneTimer);
+    const pendingRefresh = app.credentialRefresh.stop(), pendingNative = pool.agentContinuations.close(); clearInterval(pruneTimer);
     server.close(async () => {
-      await Promise.allSettled([...pendingRequests, pendingClaim, pendingRefresh, pendingNative]);
+      await Promise.allSettled([...pendingRequests, pendingRefresh, pendingNative]);
       database.close(); process.exit(0);
     });
   };
@@ -1236,19 +1189,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     store: accountStore,
     deviceId,
     ledger,
-    autoClaim,
     database,
     logger,
     runtime,
   });
-  autoClaim.start();
   app.credentialRefresh.start();
   database.prune();
   const pruneTimer = setInterval(() => {
     try { database.prune(); } catch { console.error('Database retention cleanup failed'); }
   }, 60 * 60_000);
   pruneTimer.unref();
-  if (autoClaim.state.enabled) logger.log(`auto-claim: on, daily at ${String(autoClaim.state.hour).padStart(2, '0')}:00`);
   const acct = pool.pick({ allowUnavailable: true });
   if (acct) await pool.refreshModelIndex(acct);
   const catalog = getCachedCatalog();

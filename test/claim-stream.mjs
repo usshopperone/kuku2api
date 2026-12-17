@@ -7,12 +7,10 @@ import { Pool, MODEL_INDEX } from '../src/gateway.mjs';
 import { KukuAccount } from '../src/upstream.mjs';
 import { createApp } from '../src/server.mjs';
 import { openDatabase } from '../src/database.mjs';
-import { claimClock } from './claim-clock.mjs';
 
 async function fixture(t, { terminal = 'TURN_DONE', newline = '\n', incomplete = false, stall = false, stallJson = null, wrongReply = false, requiresClient = null, streamTimeoutMs = stall ? 200 : 1500 } = {}) {
   const previous = process.env.KUKU_BASE_URL;
-  const calls = { turns: 0, reports: 0, rewards: 0, released: 0, sent: [] };
-  let ready = false, paid = false;
+  const calls = { turns: 0, released: 0, sent: [] };
   let notifyStreamStarted;
   const streamStarted = new Promise(resolve => { notifyStreamStarted = resolve; });
   const upstream = createServer(async (req, res) => {
@@ -24,9 +22,6 @@ async function fixture(t, { terminal = 'TURN_DONE', newline = '\n', incomplete =
     if (path === stallJson) { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{'); return; }
     if (path === '/wenchain/genflow/idallochstr') return json({ chat_id: 'session', query_id: 'reply' });
     if (path === '/wenchain/genflowpro/sendmsg') { calls.turns++; calls.sent.push(JSON.parse(raw).data); return json({}); }
-    if (path === '/api/genflowpro/freepoint/homenew') return json({ activities: [{ activity_key: 'daily', period_no: 1, tabs: [{ tasks: [{ task_key: 'chat', task_type: 'CHAT', task_status: paid ? 'FINISHED' : 'UNFINISHED', claimable_point: ready && !paid ? 50 : 0 }] }] }] });
-    if (path === '/api/genflowpro/freepoint/taskComplete') { assert.equal(new URLSearchParams(raw).get('task_type'), 'CHAT'); calls.reports++; ready = true; return json({ complete_status: 'SUCCESS' }); }
-    if (path === '/api/genflowpro/freepoint/rewardClaim') { calls.rewards++; paid = true; return json({ claim_status: 'SUCCESS', claimed_point: 50 }); }
     if (path !== '/wenchain/genflowpro/sse/getchatcontent') { res.writeHead(404); return res.end(); }
     res.on('close', () => { calls.released++; });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -50,7 +45,7 @@ async function fixture(t, { terminal = 'TURN_DONE', newline = '\n', incomplete =
   await once(upstream, 'listening');
   process.env.KUKU_BASE_URL = `http://127.0.0.1:${upstream.address().port}`;
   const database = openDatabase({ file: ':memory:' });
-  const pool = new Pool([{ id: 'fake', bduss: 'synthetic', stoken: 'synthetic' }], { database, logger: { warn() {}, log() {} }, ...claimClock() });
+  const pool = new Pool([{ id: 'fake', bduss: 'synthetic', stoken: 'synthetic' }], { database, logger: { warn() {}, log() {} } });
   // Shared CI runners can pause longer than 150 ms even for loopback requests.
   // Keep short budgets only where the test deliberately waits for a deadline.
   pool.accounts[0].client = new KukuAccount({ bduss: 'synthetic', stoken: 'synthetic' }, { requestTimeoutMs: stallJson ? 150 : 1500, streamTimeoutMs });
@@ -79,49 +74,21 @@ for (const terminal of ['TURN_DONE', 'FINISH', '[DONE]']) {
   });
 }
 
-test('actual admin claim path pays +50 after TURN_DONE without waiting for socket EOF; repeat spends nothing', { timeout: 5000 }, async t => {
-  const { pool, calls } = await fixture(t);
-  const app = createApp({ pool, adminToken: 'synthetic-admin' });
-  const claim = async () => {
-    let result;
-    const req = { url: '/pool/admin/claim', method: 'POST', headers: { 'x-admin-token': 'synthetic-admin' }, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ id: 'fake', chat: true, model: 'synthetic' })); } };
-    const res = { writeHead(status) { assert.equal(status, 200); }, end(body) { result = JSON.parse(body); } };
-    await app(req, res);
-    return result;
-  };
-  const first = await claim();
-  assert.equal(first.accounts[0].ok, true);
-  assert.equal(first.points_earned, 50);
-  assert.deepEqual(first.accounts[0].reported, ['CHAT']);
-  assert.equal((await claim()).points_earned, 0);
-  assert.deepEqual([calls.turns, calls.reports, calls.rewards], [1, 1, 1]);
-  assert.match(calls.sent[0].text, /只回复 OK/);
-  assert.match(calls.sent[0].text, /不要调用工具/);
-  assert.ok([...pool.sessions.values()].every(session => session.logical_key.startsWith('claim:fake:')));
-});
-
-test('socket EOF without a turn terminal fails, preserves observed cost and never reports or pays CHAT', { timeout: 5000 }, async t => {
-  const { pool, calls, database } = await fixture(t, { incomplete: true });
-  const [result] = await pool.claimFreePoints({ only: 'fake', runChat: true, chatModel: 'synthetic' });
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'upstream_incomplete');
-  assert.equal(result.points_earned, 0);
-  assert.deepEqual([calls.reports, calls.rewards], [0, 0]);
+test('socket EOF without a turn terminal fails and preserves observed API cost', { timeout: 5000 }, async t => {
+  const { chat, database } = await fixture(t, { incomplete: true });
+  await assert.rejects(chat(), e => e.code === 'upstream_incomplete');
   assert.deepEqual({ ...database.sql.prepare('SELECT status,consume_points FROM usage_records').get() }, { status: 'failed', consume_points: 0.02 });
 });
 
-test('MODEL_CALL_END, REPLY_END and another reply TURN_DONE cannot finish a stalled turn; timeout releases its claim queue', { timeout: 5000 }, async t => {
-  const { pool, calls } = await fixture(t, { stall: true, wrongReply: true });
-  const [result] = await pool.claimFreePoints({ only: 'fake', runChat: true, chatModel: 'synthetic' });
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'upstream_timeout');
-  assert.deepEqual([calls.reports, calls.rewards], [0, 0]);
+test('intermediate frames and a different reply terminal cannot finish a stalled API turn; queue is released', { timeout: 5000 }, async t => {
+  const { pool, chat } = await fixture(t, { stall: true, wrongReply: true });
+  await assert.rejects(chat(), e => e.code === 'upstream_timeout');
   assert.equal(pool.queues.size, 0);
 });
 
 test('JSON deadline also aborts a hanging response body', { timeout: 5000 }, async t => {
-  const { pool } = await fixture(t, { stallJson: '/api/genflowpro/freepoint/homenew' });
-  await assert.rejects(pool.accounts[0].client.freePointHome(), e => e.network && e.code === 'upstream_timeout' && e.status === 504);
+  const { pool } = await fixture(t, { stallJson: '/api/test' });
+  await assert.rejects(pool.accounts[0].client.json('/api/test'), e => e.network && e.code === 'upstream_timeout' && e.status === 504);
 });
 
 test('caller cancellation interrupts a live SSE body promptly', { timeout: 5000 }, async t => {
@@ -148,22 +115,19 @@ test('an ambiguous paid turn cannot automatically fail over to another account',
 });
 
 for (const requiresClient of ['REQUIRE_EXTERNAL_EXECUTION', 'AWAITING_INPUT']) {
-  test(`${requiresClient} immediately stops a paused tool workflow without reporting or paying CHAT`, { timeout: 5000 }, async t => {
-    const { pool, calls } = await fixture(t, { requiresClient });
-    const [result] = await pool.claimFreePoints({ only: 'fake', runChat: true, chatModel: 'synthetic' });
-    assert.equal(result.ok, false);
-    assert.equal(result.code, 'upstream_requires_client');
-    assert.equal(result.unreachable, undefined);
-    assert.deepEqual([calls.reports, calls.rewards], [0, 0]);
+  test(`${requiresClient} immediately stops a paused API turn with a clear error`, { timeout: 5000 }, async t => {
+    const { chat, pool } = await fixture(t, { requiresClient });
+    await assert.rejects(chat(), e => e.code === 'upstream_requires_client');
     assert.equal(pool.queues.size, 0);
   });
 }
 
-test('reward earning allocates an isolated session instead of resuming an old paused conversation', { timeout: 5000 }, async t => {
+test('an explicitly new API session does not resume an existing session', { timeout: 5000 }, async t => {
   const { pool } = await fixture(t);
-  pool.sessions.set('fake:old', { session_id: 'old-paused', client_session_id: 'old-client', turn: 2 });
-  const [result] = await pool.claimFreePoints({ only: 'fake', runChat: true, chatModel: 'synthetic' });
-  assert.equal(result.ok, true);
-  assert.equal(pool.sessions.get('fake:old').turn, 2);
-  assert.ok([...pool.sessions.values()].some(session => session.logical_key?.startsWith('claim:fake:')));
+  const oldKey = 'fake:old';
+  pool.sessions.set(oldKey, { session_id: 'old-paused', client_session_id: 'old-client', turn: 2 });
+  const result = await pool.chat({ account: pool.accounts[0], model: { id: 'synthetic' }, messages: [{ role: 'user', content: 'synthetic' }], sessionKey: 'api:new' });
+  assert.equal(result.content, 'synthetic');
+  assert.equal(pool.sessions.get(oldKey).turn, 2);
+  assert.ok([...pool.sessions.values()].some(session => session.logical_key === 'api:new'));
 });

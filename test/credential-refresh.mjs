@@ -76,7 +76,7 @@ test('persistence failure or a different upstream identity cannot activate a can
   assert.equal(other.pool.accounts[0].client.stoken, 'old-secret'); assert.equal(other.pool.accounts[0].upstream_user_id, 'person-a');
 });
 
-test('refresh skips active chat and claims; new calls wait for renewal and then use the verified new client', async t => {
+test('refresh skips active API work; new calls wait for renewal and then use the verified new client', async t => {
   const { pool, manager, calls } = fixture(t);
   let finish; const gate = new Promise(resolve => { finish = resolve; });
   pool.recordedChat = async args => { await gate; return { content: args.account.client.stoken }; };
@@ -91,11 +91,10 @@ test('refresh skips active chat and claims; new calls wait for renewal and then 
   const waiting = pool.chat({ account: pool.accounts[0], model: { id: 'synthetic' }, messages: [{ role: 'user', content: 'synthetic' }] });
   release(); await first;
   assert.equal((await waiting).content, 'new-secret'); assert.equal(pool.activeAccounts.size, 0);
-  let claimDone; const claimGate = new Promise(resolve => { claimDone = resolve; });
-  pool.accounts[0].client.freePointHome = async () => { await claimGate; return {}; };
-  const claiming = pool.claimFreePoints({ only: 'a' });
+  let workDone; const workGate = new Promise(resolve => { workDone = resolve; });
+  const activeWork = pool.withAccountWork('a', () => workGate);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await manager.refresh('a')).status, 'busy'); claimDone(); await claiming;
+  assert.equal((await manager.refresh('a')).status, 'busy'); workDone(); await activeWork;
 });
 
 test('successful re-login updates the same account, retains preferences, and preserves duplicate protection for manual adds', async t => {

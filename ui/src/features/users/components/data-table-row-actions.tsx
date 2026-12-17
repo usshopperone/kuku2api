@@ -2,7 +2,7 @@ import { DotsHorizontalIcon } from '@radix-ui/react-icons'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { type Row } from '@tanstack/react-table'
-import { Trash2, UserPen, Stethoscope, RotateCcw, Coins, MessageSquare, Gift } from 'lucide-react'
+import { Trash2, UserPen, Stethoscope, RotateCcw, Coins } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -27,8 +27,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     runPointsCheck,
     resetCooldown,
     adminEnabled,
-    openFreePointsDialog,
-    claimAccountPoints,
     refreshAccountStatus,
   } = useUsers()
   const account = row.original
@@ -108,35 +106,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             {account.auth_dead ? '换绑凭据 (修复)' : '编辑设置 / 换凭据'}
             <DropdownMenuShortcut>
               <UserPen size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            disabled={!adminEnabled}
-            title={!adminEnabled ? adminNotice : undefined}
-            onClick={() => {
-              if (adminEnabled) {
-                void claimAccountPoints(account.id, true)
-              }
-            }}
-          >
-            单号对话领奖 (+50分)
-            <DropdownMenuShortcut>
-              <MessageSquare size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={!adminEnabled}
-            title={!adminEnabled ? adminNotice : undefined}
-            onClick={() => {
-              if (adminEnabled) {
-                openFreePointsDialog(account.id)
-              }
-            }}
-          >
-            免费积分任务详情
-            <DropdownMenuShortcut>
-              <Gift size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
           <DropdownMenuSeparator />

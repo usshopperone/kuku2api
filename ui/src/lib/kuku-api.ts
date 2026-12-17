@@ -52,7 +52,6 @@ export interface PoolState {
   admin_enabled: boolean
   api_open?: boolean
   api_key_count?: number
-  auto_claim?: AutoClaimState
   upstream_cooldowns?: PoolCooldown[]
 }
 
@@ -109,36 +108,6 @@ export interface PoolPointsResponse {
   checked_at: string
   total_balance_points: number
   accounts: AccountPointsResult[]
-}
-
-export interface UpstreamSessionItem {
-  session_id: string
-  title: string
-  status: number
-  session_type: number
-  is_read: boolean
-  ctime: number
-  mtime: number
-  artifact_count: number
-  created_by_this_pool: boolean
-}
-
-export interface AccountSessionsResult {
-  id: string
-  alias: string
-  ok: boolean
-  code: number | null
-  message: string
-  offset: number
-  size: number
-  total: number
-  sessions: UpstreamSessionItem[]
-  unreachable?: boolean
-}
-
-export interface PoolSessionsResponse {
-  checked_at: string
-  accounts: AccountSessionsResult[]
 }
 
 export interface ModelItem {
@@ -372,91 +341,6 @@ export interface DeleteApiKeyResponse {
   api_now_unauthenticated: boolean
 }
 
-// 3.3 Free Points & Auto Claim Interfaces
-export interface FreePointTaskItem {
-  activity_key: string | null
-  period_id: number
-  tab_key: string | null
-  task_key: string | null
-  task_name: string | null
-  task_type: string | null
-  task_status: string | null
-  reward_point: number
-  max_reward_point: number
-  claimable_point: number
-}
-
-export interface AccountFreePointTasks {
-  id: string
-  alias: string
-  ok: boolean
-  code: number | null
-  message: string
-  unreachable?: boolean
-  tasks: FreePointTaskItem[]
-}
-
-export interface FreePointTasksResponse {
-  accounts: AccountFreePointTasks[]
-}
-
-export interface FreePointClaimedItem {
-  task_key: string | null
-  task_type: string | null
-  claimed_point: number
-  claim_status: string | null
-}
-
-export interface AccountClaimResult {
-  id: string
-  alias: string
-  ok: boolean
-  code: number | null
-  message: string
-  unreachable?: boolean
-  claimed: FreePointClaimedItem[]
-  reported?: string[]
-  chat_turn?: { ran: boolean; consume_points: number | null } | null
-  points_earned?: number
-  tasks_after?: FreePointTaskItem[]
-  notes?: string | string[]
-}
-
-export interface ClaimFreePointsResponse {
-  ok: boolean
-  accounts: AccountClaimResult[]
-  points_earned: number
-}
-
-export interface AutoClaimResultAccount {
-  id: string
-  ok: boolean
-  points_earned: number
-  claimed: string[]
-  chat_turn?: { ran: boolean; consume_points: number | null } | null
-  message?: string
-  notes?: string | string[]
-}
-
-export interface AutoClaimLastResult {
-  took_ms: number
-  accounts: AutoClaimResultAccount[]
-}
-
-export interface AutoClaimState {
-  configured?: boolean
-  enabled: boolean
-  hour?: number
-  last_run_at?: number | null
-  last_result?: AutoClaimLastResult | null
-  next_run_at?: number | null
-  running?: boolean
-}
-
-export interface AutoClaimResponse extends AutoClaimState {
-  configured: boolean
-}
-
 // 3.4 SQLite Token Stats (/pool/admin/stats/tokens)
 export interface TokenStatsSummary {
   attempts: number
@@ -500,71 +384,6 @@ export interface TokenStatsParams {
   group_by?: 'day' | 'model' | 'account' | 'source'
 }
 
-// 3.5 SQLite Conversations (/pool/admin/conversations)
-export interface ConversationItem {
-  id: string
-  created_at: number // Unix ms
-  source: 'chat' | 'responses' | 'claim' | 'legacy_response'
-  model: string
-  account: string
-  session_key?: string | null
-  session_id?: string | null
-  status: 'completed' | 'failed' | 'cancelled'
-  content_stored: number // 0 or 1
-  prompt_tokens: number
-  completion_tokens: number
-  total_tokens: number
-  consume_points: number | null
-  usage_scope: 'single_model_call' | 'last_model_call' | 'reported' | 'unknown'
-  duration_ms: number | null
-}
-
-export interface ConversationsListResponse {
-  ok: boolean
-  data: ConversationItem[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export interface ConversationsParams {
-  from?: string
-  to?: string
-  model?: string
-  account?: string
-  source?: 'chat' | 'responses' | 'claim' | 'legacy_response'
-  status?: 'completed' | 'failed' | 'cancelled'
-  session_key?: string
-  limit?: number
-  offset?: number
-}
-
-export interface UsageEvent {
-  prompt_tokens: number
-  completion_tokens: number
-  total_tokens: number
-  reasoning_tokens: number
-  cache_read_tokens: number
-}
-
-export interface ConversationDetail extends ConversationItem {
-  reply_id?: string | null
-  think_mode?: number | string | null
-  messages?: Array<{ role: string; content: unknown }> | null
-  output_text?: string | null
-  reasoning_text?: string | null
-  reasoning_tokens?: number
-  cache_read_tokens?: number
-  model_call_count?: number
-  usage_events?: UsageEvent[]
-  error_code?: string | null
-}
-
-export interface ConversationDetailResponse {
-  ok: boolean
-  data: ConversationDetail
-}
-
 // 3.6 SQLite Logs (/pool/admin/logs)
 export interface LogItem {
   id: number
@@ -602,15 +421,6 @@ export interface ServerSettings {
   conversation_retention_days: number
 }
 
-export interface AutoClaimSettings {
-  enabled: boolean
-  hour: number
-  last_run_at: number | null
-  last_result: unknown | null
-  next_run_at: number | null
-  running: boolean
-}
-
 export interface StorageInfo {
   engine: string
   schema_version: number
@@ -619,7 +429,6 @@ export interface StorageInfo {
 export interface AdminSettingsResponse {
   ok: boolean
   settings: ServerSettings
-  auto_claim: AutoClaimSettings
   storage: StorageInfo
 }
 
@@ -921,19 +730,6 @@ export const kukuApi = {
     return apiRequest<PoolPointsResponse>(`/pool/points${query}`)
   },
 
-  async getPoolSessions(params?: {
-    account?: string
-    offset?: number
-    size?: number
-  }): Promise<PoolSessionsResponse> {
-    const search = new URLSearchParams()
-    if (params?.account) search.set('account', params.account)
-    if (params?.offset !== undefined) search.set('offset', String(params.offset))
-    if (params?.size !== undefined) search.set('size', String(params.size))
-    const qs = search.toString() ? `?${search.toString()}` : ''
-    return apiRequest<PoolSessionsResponse>(`/pool/sessions${qs}`)
-  },
-
   // 2. Model Catalog
   async getModels(): Promise<ModelsResponse> {
     return apiRequest<ModelsResponse>('/v1/models')
@@ -1227,58 +1023,6 @@ export const kukuApi = {
       }
     }
     return res
-  },
-
-  // 3.3 Free Points & Auto Claim (/pool/admin/claim, /pool/admin/auto-claim)
-  async getFreePointTasks(account?: string): Promise<FreePointTasksResponse> {
-    const query = account ? `?account=${encodeURIComponent(account)}` : ''
-    return apiRequest<FreePointTasksResponse>(`/pool/admin/claim${query}`, { method: 'GET' }, true)
-  },
-
-  async claimFreePoints(params?: {
-    id?: string
-    account?: string
-    chat?: boolean
-    model?: string
-    text?: string
-  }): Promise<ClaimFreePointsResponse> {
-    return apiRequest<ClaimFreePointsResponse>(
-      '/pool/admin/claim',
-      {
-        method: 'POST',
-        body: JSON.stringify(params || {}),
-      },
-      true
-    )
-  },
-
-  async getAutoClaim(): Promise<AutoClaimResponse> {
-    return apiRequest<AutoClaimResponse>('/pool/admin/auto-claim', { method: 'GET' }, true)
-  },
-
-  async configureAutoClaim(params: {
-    enabled?: boolean
-    hour?: number
-  }): Promise<{ ok: boolean; auto_claim: AutoClaimState }> {
-    return apiRequest<{ ok: boolean; auto_claim: AutoClaimState }>(
-      '/pool/admin/auto-claim',
-      {
-        method: 'POST',
-        body: JSON.stringify(params),
-      },
-      true
-    )
-  },
-
-  async runAutoClaim(): Promise<{ ok: boolean; result: AutoClaimLastResult }> {
-    return apiRequest<{ ok: boolean; result: AutoClaimLastResult }>(
-      '/pool/admin/auto-claim/run',
-      {
-        method: 'POST',
-        body: JSON.stringify({}),
-      },
-      true
-    )
   },
 
   // 4. Responses API
@@ -1701,26 +1445,6 @@ export const kukuApi = {
     if (params.group_by) sp.set('group_by', params.group_by)
     const qs = sp.toString()
     return apiRequest<TokenStatsResponse>(`/pool/admin/stats/tokens${qs ? `?${qs}` : ''}`, { method: 'GET' }, true)
-  },
-
-  // 3.5 SQLite Conversations
-  async getConversations(params: ConversationsParams = {}): Promise<ConversationsListResponse> {
-    const sp = new URLSearchParams()
-    if (params.from) sp.set('from', params.from)
-    if (params.to) sp.set('to', params.to)
-    if (params.model) sp.set('model', params.model)
-    if (params.account) sp.set('account', params.account)
-    if (params.source) sp.set('source', params.source)
-    if (params.status) sp.set('status', params.status)
-    if (params.session_key) sp.set('session_key', params.session_key)
-    if (params.limit !== undefined) sp.set('limit', String(params.limit))
-    if (params.offset !== undefined) sp.set('offset', String(params.offset))
-    const qs = sp.toString()
-    return apiRequest<ConversationsListResponse>(`/pool/admin/conversations${qs ? `?${qs}` : ''}`, { method: 'GET' }, true)
-  },
-
-  async getConversationDetail(id: string): Promise<ConversationDetailResponse> {
-    return apiRequest<ConversationDetailResponse>(`/pool/admin/conversations/${encodeURIComponent(id)}`, { method: 'GET' }, true)
   },
 
   // 3.6 SQLite Logs

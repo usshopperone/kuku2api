@@ -3,16 +3,15 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
-  Activity,
   Users,
   Bot,
   Database,
   CheckCircle2,
   AlertTriangle,
-  Sparkles,
   ArrowRight,
   RefreshCw,
   Sliders,
+  Sparkles,
   ShieldCheck,
   Radio,
   Coins,
@@ -35,7 +34,6 @@ export function Dashboard() {
   const [healthOk, setHealthOk] = useState<boolean | null>(null)
   const [pingMs, setPingMs] = useState<number | null>(null)
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [sessionsCount, setSessionsCount] = useState<number>(0)
   const [totalBalancePoints, setTotalBalancePoints] = useState<number | null>(null)
   const [adminEnabled, setAdminEnabled] = useState<boolean>(false)
   const [modelsCount, setModelsCount] = useState<number>(0)
@@ -59,7 +57,6 @@ export function Dashboard() {
       setHealthOk(h?.ok ?? false)
       if (pool) {
         setAccounts(pool.accounts || [])
-        setSessionsCount(pool.sessions || 0)
         setAdminEnabled(pool.admin_enabled)
       }
       if (models) {
@@ -92,7 +89,6 @@ export function Dashboard() {
           setHealthOk(h?.ok ?? false)
           if (pool) {
             setAccounts(pool.accounts || [])
-            setSessionsCount(pool.sessions || 0)
             setAdminEnabled(pool.admin_enabled)
           }
           if (models) {
@@ -167,12 +163,6 @@ export function Dashboard() {
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
               <span>刷新指标</span>
             </Button>
-            <Button size='sm' asChild className='gap-1.5'>
-              <Link to='/chats'>
-                <Bot size={15} />
-                <span>立即提问</span>
-              </Link>
-            </Button>
           </div>
         </div>
 
@@ -220,21 +210,7 @@ export function Dashboard() {
             </CardContent>
           </Card>
 
-          {/* Card 3: Active Sessions */}
-          <Card>
-            <CardHeader className='flex flex-row items-center justify-between pb-2'>
-              <CardTitle className='text-sm font-medium'>持久化会话数</CardTitle>
-              <Activity className='size-4 text-muted-foreground' />
-            </CardHeader>
-            <CardContent>
-              <div className='text-2xl font-bold'>{sessionsCount}</div>
-              <p className='text-xs text-muted-foreground mt-1'>
-                落盘至 sessions.json，跨重启不失忆
-              </p>
-            </CardContent>
-          </Card>
-
-          {/* Card 4: Models */}
+          {/* Card 3: Models */}
           <Card>
             <CardHeader className='flex flex-row items-center justify-between pb-2'>
               <CardTitle className='text-sm font-medium'>支持模型总数</CardTitle>
@@ -248,7 +224,7 @@ export function Dashboard() {
             </CardContent>
           </Card>
 
-          {/* Card 5: Admin State */}
+          {/* Card 4: Admin State */}
           <Card>
             <CardHeader className='flex flex-row items-center justify-between pb-2'>
               <CardTitle className='text-sm font-medium'>管理端鉴权</CardTitle>
@@ -295,16 +271,16 @@ export function Dashboard() {
             <CardHeader>
               <CardTitle className='text-base flex items-center gap-2'>
                 <Bot className='size-4 text-primary' />
-                <span>AI 对话调试</span>
+                <span>API 用量统计</span>
               </CardTitle>
               <CardDescription className='text-xs'>
-                流式 SSE 推理、折叠深度思考过程、实时查看扣除积分。
+                查看调用次数、Token 用量、积分消耗与 API 请求状态。
               </CardDescription>
             </CardHeader>
             <CardContent>
               <Button asChild variant='ghost' size='sm' className='w-full justify-between text-xs group-hover:text-primary'>
-                <Link to='/chats'>
-                  <span>开始对话</span>
+                <Link to='/stats'>
+                  <span>查看用量统计</span>
                   <ArrowRight size={14} />
                 </Link>
               </Button>
@@ -315,16 +291,16 @@ export function Dashboard() {
             <CardHeader>
               <CardTitle className='text-base flex items-center gap-2'>
                 <Database className='size-4 text-primary' />
-                <span>账本与响应记录</span>
+                <span>模型清单</span>
               </CardTitle>
               <CardDescription className='text-xs'>
-                游标回查 /v1/responses 历史、查看真实 Token 账单明细。
+                查看可调用模型及对应的模型 ID 和倍率信息。
               </CardDescription>
             </CardHeader>
             <CardContent>
               <Button asChild variant='ghost' size='sm' className='w-full justify-between text-xs group-hover:text-primary'>
-                <Link to='/tasks'>
-                  <span>查看账本记录</span>
+                <Link to='/apps'>
+                  <span>查看模型</span>
                   <ArrowRight size={14} />
                 </Link>
               </Button>

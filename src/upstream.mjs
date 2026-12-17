@@ -176,12 +176,6 @@ export class KukuAccount {
     return { is_new: isNew, upstream_user_id: String(d.uk ?? '') };
   }
 
-  // The client's own conversation list. Measured: cookies only, empty body works; `{offset,size}`
-  // is honoured (default size 20); a dead credential gives errno -6 "未登录".
-  sessionList({ offset = 0, size = 20 } = {}) {
-    return this.json('/api/genflowpro/workspace/getsessionlist', { method: 'POST', body: { offset, size } });
-  }
-
   // Legacy local rows have no historical user identity. Confirm current credentials can
   // access that exact upstream session before attaching one to a verified account.
   async ownsSession(sessionId) {
@@ -189,32 +183,6 @@ export class KukuAccount {
       method: 'POST', body: { session_id: sessionId, offset: 0, size: 0 },
     });
     return d.session_id != null && String(d.session_id) === String(sessionId);
-  }
-
-  // Free-point task list. Read-only. Shape measured from the client's own capture:
-  // data.activities[].tabs[].tasks[] with task_key/task_type/task_status/single_reward_point.
-  freePointHome() {
-    return this.json('/api/genflowpro/freepoint/homenew');
-  }
-
-  // Claiming is a WRITE on the account, so it is only ever reached from an explicit admin route
-  // or an operator-enabled schedule — never from the inference path.
-  // Measured contract (captured): `activity_key=…&period_id=…&task_key=…` form body, answer
-  // `{claim_status:"SUCCESS", claimed_point:50}`. taskComplete is NOT the claim — it only reports
-  // task progress. Its reward_point is not proof of payment; verify rewardClaim and the balance.
-  claimReward({ activity_key, period_id, task_key }) {
-    return this.json('/api/genflowpro/freepoint/rewardClaim', {
-      method: 'POST',
-      form: { activity_key, period_id: String(period_id), task_key },
-    });
-  }
-
-  // Report that a task type was performed (the client also reports CHAT on GenerateComplete).
-  // Body is form-encoded: `task_type=LOGIN&device_id=<the numeric id the client uses>`.
-  claimTask({ task_type, device_id, auto_claim }) {
-    return this.json('/api/genflowpro/freepoint/taskComplete', { method: 'POST', form: {
-      task_type, device_id, ...(auto_claim === true ? { auto_claim: 'true' } : {}),
-    } });
   }
 
   sendmsg({ session_id, reply_id, client_session_id, device_id, text, model_name, model_display_name, think_mode, project_type = 1, custom_instructions = '', memory_sign = true, skill_dig_sign = true, connector_list, attachments = [], signal }) {

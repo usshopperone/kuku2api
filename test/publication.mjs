@@ -17,7 +17,7 @@ test('publication excludes private runtime data while keeping frontend source da
     const privatePaths = ['data/kukuai.sqlite','data/backups/example.sqlite','capture/cookie.txt','analysis/asar/package.json',
       'accounts.json.bak','keys.json','sessions.json','responses.json','admin-token.json','ui/.env','ui/dist/index.html',
       'ui/node_modules/package/index.js','ui/src/features/users/__screenshots__/test.png','ui/logs/events.json'];
-    const publicPaths = ['ui/src/features/users/data/data.ts','ui/src/features/tasks/data/data.ts',
+    const publicPaths = ['ui/src/features/users/data/data.ts',
       'ui/src/components/layout/data/sidebar-data.ts','ui/src/routes/_authenticated/logs/index.tsx',
       'ui/src/features/logs/index.tsx','ui/.env.example','docs/api.md','install.sh'];
     const ignored = execFileSync('git',['check-ignore','--no-index','--stdin'],{

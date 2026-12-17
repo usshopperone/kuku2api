@@ -13,7 +13,6 @@ import {
   RotateCcw,
   ExternalLink,
   Database,
-  Clock,
   Sliders,
   AlertTriangle,
   Loader2,
@@ -488,7 +487,7 @@ export function ProfileForm() {
         {/* Tab 2: 服务器全局设置 (Server Settings from SQLite) */}
         <TabsContent value='server' className='space-y-6'>
           {/* Storage & Environment Overview */}
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs'>
+          <div className='grid grid-cols-1 max-w-lg gap-3 text-xs'>
             <div className='rounded-lg border bg-card p-3.5 space-y-1.5'>
               <div className='flex items-center justify-between'>
                 <span className='font-semibold flex items-center gap-1.5'>
@@ -504,23 +503,6 @@ export function ProfileForm() {
               </p>
             </div>
 
-            <div className='rounded-lg border bg-card p-3.5 space-y-1.5'>
-              <div className='flex items-center justify-between'>
-                <span className='font-semibold flex items-center gap-1.5'>
-                  <Clock className='size-4 text-amber-500' />
-                  <span>自动领取定时器</span>
-                </span>
-                <Badge
-                  variant={serverSettingsData?.auto_claim?.enabled ? 'default' : 'secondary'}
-                  className='text-[10px]'
-                >
-                  {serverSettingsData?.auto_claim?.enabled ? '运行中' : '未开启'}
-                </Badge>
-              </div>
-              <p className='text-[11px] text-muted-foreground leading-relaxed'>
-                每日定时执行整点: {serverSettingsData?.auto_claim?.hour ? `${serverSettingsData.auto_claim.hour}:00` : '09:00'}（在「免费积分」面板独立管理）。
-              </p>
-            </div>
           </div>
 
           {/* Server Settings Form */}

@@ -18,8 +18,7 @@
 - [账号登录凭据续期](#账号登录凭据续期)
 - [扫码与短信登录](#扫码与短信登录)
 - [普通 API 密钥](#普通-api-密钥)
-- [积分领取](#积分领取)
-- [统计、对话与日志](#统计对话与日志)
+- [用量与日志](#用量与日志)
 - [系统设置](#系统设置)
 - [运行实例管理](#运行实例管理)
 - [错误处理](#错误处理)
@@ -33,7 +32,7 @@
 | 普通 API 密钥 | `Authorization: Bearer <API_KEY>` 或 `x-api-key: <API_KEY>` | 模型调用、Responses 历史及号池查询 |
 | 管理员令牌 | `x-admin-token: <ADMIN_TOKEN>` 或 `Authorization: Bearer <ADMIN_TOKEN>` | `/pool/admin/*` 及下方列出的管理读取接口 |
 
-管理员读取例外仅限 **GET** `/v1/models`、`/pool/state`、`/pool/health`、`/pool/points`、`/pool/sessions`。有效 `x-admin-token` 独立验证，不受同时携带的失效普通密钥影响。模型生成与 Responses 历史读取/删除仍独立要求普通 API 密钥。
+管理员读取例外仅限 **GET** `/v1/models`、`/pool/state`、`/pool/health`、`/pool/points`。有效 `x-admin-token` 独立验证，不受同时携带的失效普通密钥影响。模型生成与 Responses 历史读取/删除仍独立要求普通 API 密钥。
 
 公开监听时，没有普通密钥也禁止匿名调用。仅回环监听且普通密钥全部为空时，普通接口允许本地免鉴权；管理员接口仍需令牌。删除最后一条密钥不会开放公开实例。
 
@@ -54,7 +53,6 @@ JSON 请求使用 `Content-Type: application/json`。`OPTIONS` 预检返回 204�
 | GET | `/pool/state` | 普通/管理员 | 账号运行状态 |
 | GET | `/pool/health` | 普通/管理员 | 上游登录态检查 |
 | GET | `/pool/points` | 普通/管理员 | 积分余额 |
-| GET | `/pool/sessions` | 普通/管理员 | 上游会话列表 |
 | POST | `/pool/admin/accounts` | 管理员 | 手动添加账号 |
 | PATCH / DELETE | `/pool/admin/accounts/:id` | 管理员 | 更新/删除账号 |
 | POST | `/pool/admin/resequence` | 管理员 | 重排优先级 |
@@ -71,12 +69,7 @@ JSON 请求使用 `Content-Type: application/json`。`OPTIONS` 预检返回 204�
 | POST | `/pool/admin/login/sms/verify` | 管理员 | 完成短信登录 |
 | GET / POST | `/pool/admin/keys` | 管理员 | 列表/创建普通密钥 |
 | DELETE | `/pool/admin/keys/:id` | 管理员 | 吊销数据库普通密钥 |
-| GET / POST | `/pool/admin/claim` | 管理员 | 查任务/领取积分 |
-| GET / POST | `/pool/admin/auto-claim` | 管理员 | 读取/设置每日领取 |
-| POST | `/pool/admin/auto-claim/run` | 管理员 | 手动执行每日任务 |
 | GET | `/pool/admin/stats/tokens` | 管理员 | token/积分统计 |
-| GET | `/pool/admin/conversations` | 管理员 | 对话尝试列表 |
-| GET | `/pool/admin/conversations/:id` | 管理员 | 对话详情 |
 | GET | `/pool/admin/logs` | 管理员 | 日志分页 |
 | GET / PATCH | `/pool/admin/settings` | 管理员 | 系统设置 |
 | GET | `/pool/admin/runtime` | 管理员 | 当前运行实例 |
@@ -305,16 +298,13 @@ Responses 在用户消息 `content` 中使用：
 
 | 请求 | 返回内容 |
 |---|---|
-| `GET /pool/state` | `{accounts,sessions,admin_enabled,api_open,api_key_count,auto_claim,upstream_cooldowns}`，读取本地状态 |
+| `GET /pool/state` | `{accounts,sessions,admin_enabled,api_open,api_key_count,upstream_cooldowns}`，读取本地状态 |
 | `GET /pool/health?account=<id>` | `{checked_at,accounts}`，只读上游登录态检查 |
 | `GET /pool/points?account=<id>` | `{checked_at,total_balance_points,accounts}`，上游余额 |
-| `GET /pool/sessions?account=<id>&offset=0&size=20` | `{checked_at,accounts}`，上游会话；size 范围 1–50 |
 
 `account` 可省略以查询全池。状态账号含 `id`、`alias`、`priority`、`disabled`、`auth_dead`、`balance_dead`、`balance_retry_in_ms`、`cooldown_remaining_ms`、`has_credential` 及下方说明的 `credential`；不回显 BDUSS、STOKEN 或 PTOKEN。
 
 `priority` 越小越优先。登录态检查失败可能更新失效标记，网络不可达用 `unreachable:true` 表示，不等同登录失效。余额账号结果含 `ok`、`code`、`message`、`assets`、`balance_points` 等；只有 token 资产是推理积分，时长、任务数等其他桶不能相加。
-
-上游会话行含 `session_id`、`title`、`status`、`session_type`、`is_read`、`ctime`、`mtime`、`artifact_count`、`created_by_this_pool`。客户端建立的其他会话仅展示，不能直接接管；本池会话续聊仍需原逻辑标识或 response ID。
 
 ### 账号写入
 
@@ -353,7 +343,7 @@ Responses 在用户消息 `content` 中使用：
 - `GET /pool/admin/accounts/:id/desktop-login`：只读 `{ok:true,account_id,configured,initialization}`。
 - `POST /pool/admin/accounts/:id/desktop-login`：`{}` 或 `{retry:true}`，显式补跑单号。
 
-状态为 `credited`、`no_credit`、`balance_unknown`、`unavailable`、`failed` 或 `verification_pending`；附 `message`、`reported`、`claimed_points`、`claimed`、余额观测及必要诊断字段。`credited` 表示观察到余额增加，不承诺固定活动奖励。无真实上下文时返回 unavailable；结果不确定时仅验证余额，不重复可能已完成的发奖请求。
+状态为 `credited`、`no_credit`、`balance_unknown`、`unavailable`、`failed` 或 `verification_pending`；附 `message`、`reported`、余额观测及必要诊断字段。`credited` 表示观察到余额增加，不承诺固定活动奖励。无真实上下文时返回 unavailable；结果不确定时仅验证余额，不重复可能已完成的上报请求。
 
 ## 账号登录凭据续期
 
@@ -375,9 +365,9 @@ Responses 在用户消息 `content` 中使用：
 
 默认开启，每 6 小时检测并尝试续期；每分钟扫描到期账号，无历史检测记录的账号在首次扫描处理。配置、上次任务结果和账号检测记录均保存 SQLite，重启后按保存时间继续。暂时失败（`error` / `refresh_failed`）在 5 分钟后重试，成功或明确失效的账号按配置周期处理。
 
-手动与定时刷新共用串行队列，每个账号处理完后至少等待 15 秒才开始下一个账号。同一范围、同一执行方式的任务重复提交合并；不同范围的任务排队，手动全量任务不会与自动“仅到期账号”任务混为同一个任务。停用账号跳过；正在处理对话或领取积分的账号本轮跳过，定时扫描稍后再试。刷新中的账号新请求会等待刷新完成，再读取当前凭据，并在排队恢复与发送前重新检查账号可用状态；明确的管理员不可用账号探测例外保持独立鉴权。普通推理及积分领取不使用此刷新队列。
+手动与定时刷新共用串行队列，每个账号处理完后至少等待 15 秒才开始下一个账号。同一范围、同一执行方式的任务重复提交合并；不同范围的任务排队，手动全量任务不会与自动“仅到期账号”任务混为同一个任务。停用账号跳过；正在处理 API 请求的账号本轮跳过，定时扫描稍后再试。刷新中的账号新请求会等待刷新完成，再读取当前凭据，并在排队恢复与发送前重新检查账号可用状态；明确的管理员不可用账号探测例外保持独立鉴权。
 
-批量接口每 10 秒以 JSON 空白字符保活，最终可直接 `response.json()`。顶层 `ok` 仅表示任务执行完成，应检查 `result.accounts[].ok`。单号结果含 `id`、`ok`、`status`、`refreshed`、`can_refresh`、`checked_at`、`refreshed_at`、`message`、`code`；跳过时可带 `skipped:true`，状态为 `busy`、`disabled`、`missing` 或 `changed`。保活后请求级错误遵循积分领取接口的 `{ok:false,error}` 约定。
+批量接口每 10 秒以 JSON 空白字符保活，最终可直接 `response.json()`。顶层 `ok` 仅表示任务执行完成，应检查 `result.accounts[].ok`。单号结果含 `id`、`ok`、`status`、`refreshed`、`can_refresh`、`checked_at`、`refreshed_at`、`message`、`code`；跳过时可带 `skipped:true`，状态为 `busy`、`disabled`、`missing` 或 `changed`。保活后请求级错误返回 `{ok:false,error}`。
 
 ### 号池状态字段
 
@@ -438,29 +428,7 @@ Responses 在用户消息 `content` 中使用：
 
 完整 `secret` 仅创建时返回，列表无法再取回。来自环境 `API_KEYS` 的 `env-*` 密钥不能通过接口删除，应修改环境并重启。
 
-## 积分领取
-
-| 请求 | 输入/用途 |
-|---|---|
-| `GET /pool/admin/claim?account=<id>` | 只读任务列表，返回 `{accounts}` |
-| `POST /pool/admin/claim` | `{id?,chat?,model?,text?}`；兼容 `account` 指定单号，省略则处理全池 |
-| `GET /pool/admin/auto-claim` | 每日任务配置与运行状态 |
-| `POST /pool/admin/auto-claim` | `{enabled,hour}`，hour 使用服务器本地时间 |
-| `POST /pool/admin/auto-claim/run` | 显式立即运行，返回 `{ok:true,result}` |
-
-手动领取返回 `{ok:true,accounts,points_earned}`。顶层 ok 表示已处理请求，每个账号的成功/失败看 `accounts[].ok`，实际奖励看 `claimed`、`points_earned` 与余额。账号可能部分成功，不能把后续失败解释为之前领取也未到账。
-
-默认只领取可领取任务。显式 `chat:true` 且对话任务尚未完成、不可领取时，先执行一轮独立的纯文本短答，再上报 CHAT、刷新任务并领取；已完成或已可领取时不重复发对话。对话可能消耗积分，返回的 `chat_turn.consume_points` 是实际费用。
-
-`reported` 表示确认成功的进度上报，`notes` 表示延迟、失败或不确定说明。任务上报成功和 reward_point 非零均不能独立证明到账，以 rewardClaim 成功和余额为准。失败不自动重复付费对话。
-
-所有账号的领取共用当前后端进程的同一个队列，覆盖上述两个 POST 领取接口、单账号领取和定时自动领取。第一个账号可立即开始；每个账号处理完毕（包括失败）后至少等待 15 秒，再开始下一个账号，不会同时执行两个账号的领取。排队期间已删除或身份已变更的账号跳过并返回 `ok:false` 与 `message`。普通对话和只读任务查询不受该队列影响。
-
-批量任务可能耗时数分钟。两个 POST 领取接口等待期间每 10 秒发送 JSON 空白字符保活，响应头包含 `X-Accel-Buffering: no`；最终仍是原有 JSON 对象，可用 `response.json()` 解析。不要按首个响应字节判断完成，也不要因等待而重复提交。鉴权及参数错误仍在开始领取前返回；若保活已发出后出现请求级异常，HTTP 状态已是 200，最终对象为 `{ok:false,error:{message,type:"server_error"}}`，客户端也须检查该错误对象。客户端断开后已提交的任务继续处理，避免取消后重新领取。
-
-每日领取默认关闭，配置与结果保存 SQLite。开启后每天到指定小时运行；当日已过点且尚未运行会补跑，当天自动触发不重复。状态包括 `enabled`、`hour`、`last_run_at`、`last_result`、`next_run_at`、`running`。普通模型请求不会自动领取积分。
-
-## 统计、对话与日志
+## 用量与日志
 
 以下接口仅管理员可用，生产入口已配置 SQLite；未配置数据库的嵌入进程返回 501。
 
@@ -490,16 +458,6 @@ Responses 在用户消息 `content` 中使用：
 
 一轮多次 MODEL_CALL_END 当前取最后一次，不盲目累加，完整事件另存。未知用量不估算入账；失败中已观测的用量仍计入。分组最多 1000 条，截断不影响总汇总。历史删除正文后统计仍保留，迁移前没有保存的 Chat 记录无法补齐。
 
-### 对话
-
-`GET /pool/admin/conversations` 支持 `from,to,model,account,source,status,session_key,limit,offset`。
-
-列表行含 `id,created_at,source,model,account,session_key,session_id,status,content_stored,prompt_tokens,completion_tokens,total_tokens,consume_points,usage_scope,duration_ms`，不含正文。
-
-`GET /pool/admin/conversations/:id` 返回 `{ok:true,data}`，详情另含 `reply_id,think_mode,messages,output_text,reasoning_text,reasoning_tokens,cache_read_tokens,model_call_count,usage_events,error_code`。未知积分或内容可能为 null，`content_stored` 为 0/1。`usage_scope` 为 `single_model_call,last_model_call,all_model_calls,reported,unknown`；all_model_calls 表示原生工具轮中已观察到的调用合计，last_model_call 仍表示旧文本链路只统计末次调用。含工具调用的 `output_text` 保存 `{content,tool_calls}` 的 JSON 文本。
-
-这里的 `turn-*` ID 是归档记录 ID，不能作为 `previous_response_id`。客户端断开可能记录 cancelled，不保证上游不计费。`store:false` 不保存正文/思考；删除或清理正文不删除累计统计。
-
 ### 日志
 
 `GET /pool/admin/logs` 支持 `from,to,level,kind,limit,offset`；level 为 `info,warn,error`，kind 为 `http,system,legacy`。
@@ -514,14 +472,13 @@ Responses 在用户消息 `content` 中使用：
 {
   "ok": true,
   "settings": {"site_name":"kuku2api","log_retention_days":7,"conversation_retention_days":0},
-  "auto_claim": {"enabled":false,"hour":9,"last_run_at":null,"last_result":null,"next_run_at":null,"running":false},
   "storage": {"engine":"sqlite","schema_version":1}
 }
 ```
 
 `PATCH /pool/admin/settings` 直接提交 settings 的字段，例如 `{"site_name":"我的号池","log_retention_days":30}`。只允许站点名称（去空白后 1–80 字符）与两个保留天数（整数 0–3650，0 为长期保留）。省略字段保持原值，未知字段拒绝。
 
-修改策略会立即清理已过期数据，之后启动/每小时继续执行；可能移除旧续聊映射，累计用量保留。每日领取通过独立 auto-claim 接口配置。这里不能读取/写入管理员令牌、Cookie、浏览器连接信息或任意数据库 settings 键。
+修改策略会立即清理已过期数据，之后启动/每小时继续执行；可能移除旧续聊映射，累计用量保留。这里不能读取/写入管理员令牌、Cookie、浏览器连接信息或任意数据库 settings 键。
 
 v1.0.0 起，新安装的日志默认保留 7 天，对话默认长期保留。升级沿用数据库已有保留设置，包括此前保存的 30 天或 0，不强制覆盖。接口字段、允许范围与鉴权不变。
 

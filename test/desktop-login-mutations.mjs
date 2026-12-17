@@ -12,8 +12,8 @@ try {
   copyFileSync(path.join(parent, 'desktop-login.mjs'), path.join(scratch, 'test', 'desktop-login.mjs'));
   const variants = [
     ['ignore-confirmed-cache', original.replace("if (previous.status === 'completed')", 'if (false)')],
-    ['omit-auto-claim', original.replace('auto_claim: true', 'auto_claim: false')],
-    ['claim-success-without-balance', original.replace("result.status = result.balance_delta > 0", "result.status = result.task_status === 'SUCCESS'")],
+    ['ignore-balance-delta', original.replace('result.balance_delta > 0', 'result.balance_delta >= 0')],
+    ['skip-identity-match', original.replace('report.upstream_user_id !== account.upstream_user_id', 'false')],
     ['omit-initial-checkpoint', original.replace("store.save({ status: 'running', result });", '// broken checkpoint')],
   ];
   for (const [name, source] of variants) {

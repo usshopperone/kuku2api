@@ -99,43 +99,6 @@ await t('the balance route refuses a dead credential instead of returning zeros'
   console.log(`      refused with code=${r.code}`);
 });
 
-await t('the upstream conversation list answers with cookies alone', async () => {
-  const d = await acct.client.sessionList({ offset: 0, size: 5 });
-  assert(Array.isArray(d.list) && d.list.length > 0, 'empty list');
-  assert(Number(d.total) > 0, 'total must come back');
-  const it = d.list[0];
-  for (const k of ['session_id', 'title', 'status', 'session_type', 'is_read', 'ctime', 'mtime', 'download_list']) {
-    assert(k in it, `item is missing ${k}: ${Object.keys(it)}`);
-  }
-  assert(d.list.length <= 5, 'size must be honoured');
-  // Never print titles: they are the user's real conversation names.
-  console.log(`      total=${d.total} page=${d.list.length} id_len=${it.session_id.length}`);
-});
-
-await t('sessions this proxy created are visible upstream under the same id', async () => {
-  const d = await acct.client.sessionList({ offset: 0, size: 50 });
-  const upstream = new Set(d.list.map((x) => x.session_id));
-  const ours = (JSON.parse(readFileSync(path.join(ROOT, 'responses.json'), 'utf8')).responses ?? [])
-    .map((r) => r.session_id).filter(Boolean);
-  if (!ours.length) { console.log('      (no ledger sessions yet)'); return; }
-  const found = ours.filter((s) => upstream.has(s));
-  assert(found.length > 0, 'none of our ledger session_ids appear upstream — the id mapping is wrong');
-  console.log(`      ${found.length}/${new Set(ours).size} of our sessions are in the client's own list`);
-});
-
-await t('the conversation list refuses a dead credential with errno -6', async () => {
-  const dead = new KukuAccount({ bduss: 'x'.repeat(192), stoken: 'y'.repeat(64) });
-  let err = null;
-  try {
-    await dead.sessionList({ offset: 0, size: 1 });
-  } catch (e) {
-    err = e;
-  }
-  if (!err) throw new Error('bogus credential listed sessions — auth gating is broken');
-  assert(err.code === -6, `expected errno -6 (measured not-login for this family), got ${err.code}`);
-  assert(pool.isAuthFailure(err), 'errno -6 must classify as a logout so the pool can retire the account');
-});
-
 await t('idallochstr is NOT an auth probe (it must accept a dead credential)', async () => {
   const dead = new KukuAccount({ bduss: 'x'.repeat(192), stoken: 'y'.repeat(64) });
   const d = await dead.allocateIds();

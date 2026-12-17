@@ -1,9 +1,7 @@
 import {
   LayoutDashboard,
-  ListTodo,
   Package,
   Users,
-  MessagesSquare,
   Bot,
   Sliders,
   KeyRound,
@@ -43,16 +41,6 @@ export const sidebarData: SidebarData = {
           title: 'API 密钥',
           url: '/keys',
           icon: KeyRound,
-        },
-        {
-          title: 'AI 对话',
-          url: '/chats',
-          icon: MessagesSquare,
-        },
-        {
-          title: '对话历史',
-          url: '/tasks',
-          icon: ListTodo,
         },
         {
           title: '用量统计',

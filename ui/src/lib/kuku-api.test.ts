@@ -513,47 +513,6 @@ describe('kuku-api client', () => {
       expect(resSingle.accounts[0].balance_points).toBe(2567.22)
     })
 
-    it('queries pool sessions with pagination and account parameters', async () => {
-      let requestedUrl = ''
-      vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (url) => {
-        requestedUrl = String(url)
-        return new Response(
-          JSON.stringify({
-            checked_at: '2026-10-04T00:00:00Z',
-            accounts: [
-              {
-                id: 'kuku-0',
-                alias: '主号',
-                ok: true,
-                offset: 0,
-                size: 20,
-                total: 10,
-                sessions: [
-                  {
-                    session_id: 'sess-40chars-abcdef',
-                    title: '测试会话',
-                    status: 3,
-                    session_type: 1,
-                    is_read: false,
-                    ctime: 1700000000,
-                    mtime: 1700000001,
-                    artifact_count: 0,
-                    created_by_this_pool: true,
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )
-      })
-
-      const res = await kukuApi.getPoolSessions({ account: 'kuku-0', offset: 0, size: 20 })
-      expect(requestedUrl).toContain('/pool/sessions?account=kuku-0&offset=0&size=20')
-      expect(res.accounts[0].sessions[0].created_by_this_pool).toBe(true)
-      expect(res.accounts[0].sessions[0].title).toBe('测试会话')
-    })
-
     it('updates account credentials (bduss and stoken) via PATCH', async () => {
       let capturedBody = ''
       vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) => {
@@ -1027,147 +986,15 @@ describe('kuku-api client', () => {
       expect(deleted.api_now_unauthenticated).toBe(true)
     })
 
-    it('handles Free Points & Auto Claim API routes correctly', async () => {
+    it('parses long-operation heartbeats on token refresh and rejects API errors', async () => {
       vi.spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              accounts: [
-                {
-                  id: 'kuku-0',
-                  alias: '主号',
-                  ok: true,
-                  code: null,
-                  message: '',
-                  tasks: [
-                    {
-                      activity_key: 'genflow_free_points',
-                      period_id: 4,
-                      tab_key: 'tab-1',
-                      task_key: 'daily_chat',
-                      task_name: '每日对话',
-                      task_type: 'CHAT',
-                      task_status: 'UNFINISHED',
-                      reward_point: 50,
-                      max_reward_point: 50,
-                      claimable_point: 50,
-                    },
-                  ],
-                },
-              ],
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        )
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              ok: true,
-              accounts: [
-                {
-                  id: 'kuku-0',
-                  alias: '主号',
-                  ok: true,
-                  claimed: [
-                    {
-                      task_key: 'daily_chat',
-                      task_type: 'CHAT',
-                      claimed_point: 50,
-                      claim_status: 'SUCCESS',
-                    },
-                  ],
-                  points_earned: 50,
-                },
-              ],
-              points_earned: 50,
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        )
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              configured: true,
-              enabled: false,
-              hour: 9,
-              last_run_at: null,
-              last_result: null,
-              next_run_at: null,
-              running: false,
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        )
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              ok: true,
-              auto_claim: {
-                configured: true,
-                enabled: true,
-                hour: 10,
-                last_run_at: null,
-                last_result: null,
-                next_run_at: 1760000000000,
-                running: false,
-              },
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        )
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              ok: true,
-              result: {
-                took_ms: 120,
-                accounts: [
-                  {
-                    id: 'kuku-0',
-                    ok: true,
-                    points_earned: 50,
-                    claimed: ['CHAT'],
-                  },
-                ],
-              },
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        )
-
-      const tasks = await kukuApi.getFreePointTasks()
-      expect(tasks.accounts).toHaveLength(1)
-      expect(tasks.accounts[0].tasks[0].claimable_point).toBe(50)
-
-      const claimRes = await kukuApi.claimFreePoints({ chat: true })
-      expect(claimRes.ok).toBe(true)
-      expect(claimRes.points_earned).toBe(50)
-
-      const autoClaimState = await kukuApi.getAutoClaim()
-      expect(autoClaimState.enabled).toBe(false)
-      expect(autoClaimState.hour).toBe(9)
-
-      const configRes = await kukuApi.configureAutoClaim({ enabled: true, hour: 10 })
-      expect(configRes.ok).toBe(true)
-      expect(configRes.auto_claim.enabled).toBe(true)
-      expect(configRes.auto_claim.hour).toBe(10)
-
-      const runRes = await kukuApi.runAutoClaim()
-      expect(runRes.ok).toBe(true)
-      expect(runRes.result.accounts[0].points_earned).toBe(50)
+        .mockResolvedValueOnce(new Response('   ' + JSON.stringify({ ok: true, result: { accounts: [], took_ms: 1 } })))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Token 续期失败', type: 'server_error' } }), { status: 500 }))
+      expect((await kukuApi.refreshAccountTokens()).ok).toBe(true)
+      await expect(kukuApi.refreshAccountTokens()).rejects.toThrow('Token 续期失败')
     })
 
-    it('parses claim heartbeats and rejects errors returned after HTTP headers were sent', async () => {
-      vi.spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(new Response('   ' + JSON.stringify({ ok: true, accounts: [], points_earned: 0 })))
-        .mockResolvedValueOnce(new Response('   ' + JSON.stringify({ ok: false, error: { message: '领取执行失败', type: 'server_error' } })))
-        .mockResolvedValueOnce(new Response('   ' + JSON.stringify({ ok: false, error: { message: '自动领取失败', type: 'server_error' } })))
-      expect((await kukuApi.claimFreePoints()).ok).toBe(true)
-      await expect(kukuApi.claimFreePoints()).rejects.toThrow('领取执行失败')
-      await expect(kukuApi.runAutoClaim()).rejects.toThrow('自动领取失败')
-    })
-
-    it('handles balance_dead and auto_claim in pool state', async () => {
+    it('handles balance_dead and session count in pool state', async () => {
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
         new Response(
           JSON.stringify({
@@ -1188,11 +1015,6 @@ describe('kuku-api client', () => {
             admin_enabled: true,
             api_open: false,
             api_key_count: 2,
-            auto_claim: {
-              configured: true,
-              enabled: true,
-              hour: 9,
-            },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         )
@@ -1201,7 +1023,7 @@ describe('kuku-api client', () => {
       const state = await kukuApi.getPoolState()
       expect(state.accounts[0].balance_dead).toBe(true)
       expect(state.accounts[0].balance_retry_in_ms).toBe(540000)
-      expect(state.auto_claim?.enabled).toBe(true)
+      expect(state.sessions).toBe(3)
     })
 
     it('handles 402 insufficient_balance JSON error in streamResponse', async () => {
@@ -1462,88 +1284,6 @@ describe('kuku-api client', () => {
       expect(capturedUrl).toContain('group_by=model')
     })
 
-    it('fetches conversations list with pagination and filters', async () => {
-      let capturedUrl = ''
-      vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (input) => {
-        capturedUrl = String(input)
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            data: [
-              {
-                id: 'turn-123',
-                created_at: 1791316490000,
-                source: 'chat',
-                model: 'gateway-glm-5.3-flash',
-                account: 'kuku-0',
-                status: 'completed',
-                content_stored: 1,
-                prompt_tokens: 100,
-                completion_tokens: 20,
-                total_tokens: 120,
-                consume_points: 0.05,
-              },
-            ],
-            total: 1,
-            limit: 20,
-            offset: 0,
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )
-      })
-
-      const res = await kukuApi.getConversations({
-        limit: 20,
-        offset: 0,
-        source: 'chat',
-        status: 'completed',
-      })
-
-      expect(res.ok).toBe(true)
-      expect(res.data.length).toBe(1)
-      expect(res.data[0].id).toBe('turn-123')
-      expect(capturedUrl).toContain('/pool/admin/conversations')
-      expect(capturedUrl).toContain('limit=20')
-      expect(capturedUrl).toContain('offset=0')
-      expect(capturedUrl).toContain('source=chat')
-      expect(capturedUrl).toContain('status=completed')
-    })
-
-    it('fetches single conversation detail', async () => {
-      let capturedUrl = ''
-      vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (input) => {
-        capturedUrl = String(input)
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            data: {
-              id: 'turn-456',
-              created_at: 1791316490000,
-              source: 'responses',
-              model: 'gateway-glm-5.3-flash',
-              account: 'kuku-0',
-              status: 'completed',
-              content_stored: 1,
-              prompt_tokens: 100,
-              completion_tokens: 20,
-              total_tokens: 120,
-              consume_points: 0.05,
-              reply_id: 'resp-789',
-              messages: [{ role: 'user', content: 'hello' }],
-              output_text: 'world',
-            },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )
-      })
-
-      const res = await kukuApi.getConversationDetail('turn-456')
-      expect(res.ok).toBe(true)
-      expect(res.data.id).toBe('turn-456')
-      expect(res.data.reply_id).toBe('resp-789')
-      expect(capturedUrl).toContain('/pool/admin/conversations/turn-456')
-    })
-
     it('fetches admin logs with filters', async () => {
       let capturedUrl = ''
       vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (input) => {
@@ -1585,7 +1325,6 @@ describe('kuku-api client', () => {
           JSON.stringify({
             ok: true,
             settings: { site_name: 'kuku2api', log_retention_days: 30, conversation_retention_days: 0 },
-            auto_claim: { enabled: false, hour: 9 },
             storage: { engine: 'sqlite', schema_version: 1 },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
@@ -1603,7 +1342,6 @@ describe('kuku-api client', () => {
           JSON.stringify({
             ok: true,
             settings: { site_name: '新号池站点', log_retention_days: 60, conversation_retention_days: 90 },
-            auto_claim: { enabled: false, hour: 9 },
             storage: { engine: 'sqlite', schema_version: 1 },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
