@@ -29,7 +29,7 @@ export class AgentContinuations {
     if (!ids.length) return null;
     const state = this.calls.get(ids[0]);
     if (!state || state.scope !== scope || ids.some(id => this.calls.get(id) !== state)) {
-      console.error(`agent continuation lookup miss: known=${!!state} caller_match=${state ? state.scope === scope : false} ids=${ids.length} matched=${ids.filter(id => this.calls.get(id) === state).length}`);
+      console.error(`agent continuation lookup miss: known=${!!state} caller_match=${state ? state.scope === scope : false} ids=${ids.length} matched=${state ? ids.filter(id => this.calls.get(id) === state).length : 0}`);
       throw continuationError('Native tool continuation expired or belongs to another caller; start a new conversation');
     }
     return state;
