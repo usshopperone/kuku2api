@@ -1,11 +1,35 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { assistantHistory } from './agent.mjs';
 import { stableToolDefinitions } from './tool-definitions.mjs';
 
 const prefix = 'call_kuku_native_';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const isInstruction = message => message.role === 'system' || message.role === 'developer';
-const historyDigest = messages => digest(messages.filter(m => !isInstruction(m)));
+// JSON object key order is not meaningful, but some clients re-encode tool-call
+// arguments before echoing them back. Canonicalise argument objects so the same
+// call keeps the same digest no matter which client serialised it.
+const canonical = value => {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = canonical(value[key]);
+    return out;
+  }
+  return value;
+};
+const canonicalArguments = value => {
+  if (typeof value !== 'string') return value;
+  try { return JSON.stringify(canonical(JSON.parse(value))); } catch { return value; }
+};
+const canonicalMessages = messages => messages.map(message => {
+  if (!Array.isArray(message?.tool_calls)) return message;
+  return { ...message, tool_calls: message.tool_calls.map(call =>
+    call?.function && typeof call.function.arguments === 'string'
+      ? { ...call, function: { ...call.function, arguments: canonicalArguments(call.function.arguments) } }
+      : call) };
+});
+const historyDigest = messages => digest(canonicalMessages(messages.filter(m => !isInstruction(m))));
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); promise.catch(() => {}); return { promise, resolve, reject }; };
 export const continuationError = message => Object.assign(new Error(message), { status: 409, code: 'agent_continuation_unavailable', retryUnsafe: true });
 function tail(agent) {
@@ -15,6 +39,9 @@ function tail(agent) {
 }
 const config = ({ agent, model, think_mode }) => digest({ tools: stableToolDefinitions(agent.tools), choice: agent.choice,
   parallel: agent.parallel, instructions: agent.instructions, caller_instructions: agent.messages.filter(isInstruction), model: model.model_name, think_mode });
+const dumpHistory = agent => {
+  try { if (existsSync('/tmp/kuku-dump')) console.error(`agent history dump: total=${agent.messages.length} head=${JSON.stringify(agent.messages.slice(0, 3)).slice(0, 1800)}`); } catch {}
+};
 
 // Live connections cannot survive a process restart. Reserved call IDs fail closed
 // when their owner disappears instead of silently replaying a possibly active task.
@@ -29,19 +56,45 @@ export class AgentContinuations {
     if (!ids.length) return null;
     const state = this.calls.get(ids[0]);
     if (!state || state.scope !== scope || ids.some(id => this.calls.get(id) !== state)) {
+      console.error(`agent continuation lookup miss: known=${!!state} caller_match=${state ? state.scope === scope : false} ids=${ids.length} matched=${state ? ids.filter(id => this.calls.get(id) === state).length : 0}`);
       throw continuationError('Native tool continuation expired or belongs to another caller; start a new conversation');
     }
     return state;
   }
   async run(options, start) {
     const { agent, scope, account, signal } = options;
+    dumpHistory(agent);
     const state = this.lookup(agent, scope);
     if (state) {
       const { start: boundary, results } = tail(agent);
-      if (state.busy || account.id !== state.account.id || account.upstream_user_id !== state.account.upstream_user_id
-          || digest([account.client.bduss, account.client.stoken]) !== state.credentials
-          || historyDigest(agent.messages.slice(0, boundary)) !== state.history
-          || results.length !== state.ids.length || results.some(r => !state.ids.includes(r.tool_call_id) || (typeof r.content !== 'string' && !Array.isArray(r.content)))) {
+      const busy = state.busy;
+      const accountMismatch = account.id !== state.account.id || account.upstream_user_id !== state.account.upstream_user_id;
+      let credentialsMismatch = true;
+      try { credentialsMismatch = digest([account.client.bduss, account.client.stoken]) !== state.credentials; } catch { credentialsMismatch = true; }
+      const currentHistory = historyDigest(agent.messages.slice(0, boundary));
+      const historyMismatch = currentHistory !== state.history;
+      const countMismatch = results.length !== state.ids.length;
+      const unknownIds = results.filter(r => !state.ids.includes(r.tool_call_id)).map(r => r.tool_call_id);
+      const badContent = results.filter(r => typeof r.content !== 'string' && !Array.isArray(r.content)).map(r => r.tool_call_id);
+      if (busy || accountMismatch || credentialsMismatch || historyMismatch || countMismatch || unknownIds.length || badContent.length) {
+        const reasons = [busy && 'busy', accountMismatch && 'account', credentialsMismatch && 'credentials', historyMismatch && 'history',
+          countMismatch && 'result_count', unknownIds.length && 'result_ids', badContent.length && 'result_content'].filter(Boolean).join(',');
+        console.error(`agent continuation rejected: reasons=${reasons} messages=${agent.messages.length} boundary=${boundary}`
+          + ` expected_results=${state.ids.length} got_results=${results.length}`
+          + ` expected_ids=${state.ids.join('|')} got_ids=${results.map(r => r.tool_call_id).join('|')}`
+          + ` unknown_ids=${unknownIds.join('|')} history=${currentHistory.slice(0, 16)} state_history=${String(state.history).slice(0, 16)}`);
+        if (historyMismatch) {
+          const currentJson = JSON.stringify(canonicalMessages(agent.messages.slice(0, boundary).filter(m => !isInstruction(m))));
+          let firstDiff = -1;
+          try {
+            const stored = JSON.parse(state.historyJson || '[]');
+            const current = JSON.parse(currentJson);
+            firstDiff = current.findIndex((m, i) => JSON.stringify(m) !== JSON.stringify(stored[i]));
+            if (firstDiff < 0 && current.length !== stored.length) firstDiff = Math.min(current.length, stored.length);
+          } catch { firstDiff = -2; }
+          console.error(`agent continuation history diff: first_diff=${firstDiff} current_len=${currentJson.length} stored_len=${String(state.historyJson).length}`
+            + `\n  current=${currentJson.slice(0, 1200)}\n  stored=${String(state.historyJson).slice(0, 1200)}`);
+        }
         throw continuationError('Native continuation requires the original account, history and all tool results');
       }
       if (signal?.aborted) throw continuationError('Native continuation request was cancelled');
@@ -53,7 +106,10 @@ export class AgentContinuations {
         // a confirmed close permits a new turn with the complete answered history.
         state.resume.resolve({ ...options, retire: true });
         const retired = await state.output.promise;
-        if (retired?.native_retired !== true) throw continuationError('Native turn did not confirm retirement');
+        if (retired?.native_retired !== true) {
+          console.error(`agent continuation retire failed: retired=${JSON.stringify(retired ?? null).slice(0, 200)}`);
+          throw continuationError('Native turn did not confirm retirement');
+        }
         await state.task;
         return this.startNew(options, start);
       }
@@ -65,6 +121,7 @@ export class AgentContinuations {
   }
   async startNew(options, start) {
     const { agent, scope, account, signal } = options;
+    dumpHistory(agent);
     // Only auto choice can safely stay in one model turn across multiple API calls.
     if (this.stopped) throw continuationError('Server is shutting down');
     if (!this.enabled || agent.choice !== 'auto' || !agent.tools.length
@@ -81,7 +138,9 @@ export class AgentContinuations {
       for (const id of current.ids) this.calls.delete(id);
       turn.tool_calls = turn.tool_calls.map(call => ({ ...call, id: prefix + randomUUID().replaceAll('-', '') }));
       current.ids = turn.tool_calls.map(call => call.id);
-      current.history = historyDigest([...context.agent.messages, assistantHistory(turn)]);
+      const historyMessages = [...context.agent.messages, assistantHistory(turn)].filter(m => !isInstruction(m));
+      current.history = historyDigest(historyMessages);
+      current.historyJson = JSON.stringify(canonicalMessages(historyMessages)).slice(0, 6000);
       current.resume = deferred(); current.busy = false; current.detach();
       for (const id of current.ids) this.calls.set(id, current);
       current.timer = setTimeout(() => current.abort.abort(continuationError('Native tool continuation timed out')), this.idleMs);
