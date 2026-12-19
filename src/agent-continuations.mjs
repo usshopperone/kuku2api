@@ -29,6 +29,7 @@ export class AgentContinuations {
     if (!ids.length) return null;
     const state = this.calls.get(ids[0]);
     if (!state || state.scope !== scope || ids.some(id => this.calls.get(id) !== state)) {
+      console.error(`agent continuation lookup miss: known=${!!state} caller_match=${state ? state.scope === scope : false} ids=${ids.length} matched=${ids.filter(id => this.calls.get(id) === state).length}`);
       throw continuationError('Native tool continuation expired or belongs to another caller; start a new conversation');
     }
     return state;
@@ -38,10 +39,22 @@ export class AgentContinuations {
     const state = this.lookup(agent, scope);
     if (state) {
       const { start: boundary, results } = tail(agent);
-      if (state.busy || account.id !== state.account.id || account.upstream_user_id !== state.account.upstream_user_id
-          || digest([account.client.bduss, account.client.stoken]) !== state.credentials
-          || historyDigest(agent.messages.slice(0, boundary)) !== state.history
-          || results.length !== state.ids.length || results.some(r => !state.ids.includes(r.tool_call_id) || (typeof r.content !== 'string' && !Array.isArray(r.content)))) {
+      const busy = state.busy;
+      const accountMismatch = account.id !== state.account.id || account.upstream_user_id !== state.account.upstream_user_id;
+      let credentialsMismatch = true;
+      try { credentialsMismatch = digest([account.client.bduss, account.client.stoken]) !== state.credentials; } catch { credentialsMismatch = true; }
+      const currentHistory = historyDigest(agent.messages.slice(0, boundary));
+      const historyMismatch = currentHistory !== state.history;
+      const countMismatch = results.length !== state.ids.length;
+      const unknownIds = results.filter(r => !state.ids.includes(r.tool_call_id)).map(r => r.tool_call_id);
+      const badContent = results.filter(r => typeof r.content !== 'string' && !Array.isArray(r.content)).map(r => r.tool_call_id);
+      if (busy || accountMismatch || credentialsMismatch || historyMismatch || countMismatch || unknownIds.length || badContent.length) {
+        const reasons = [busy && 'busy', accountMismatch && 'account', credentialsMismatch && 'credentials', historyMismatch && 'history',
+          countMismatch && 'result_count', unknownIds.length && 'result_ids', badContent.length && 'result_content'].filter(Boolean).join(',');
+        console.error(`agent continuation rejected: reasons=${reasons} messages=${agent.messages.length} boundary=${boundary}`
+          + ` expected_results=${state.ids.length} got_results=${results.length}`
+          + ` expected_ids=${state.ids.join('|')} got_ids=${results.map(r => r.tool_call_id).join('|')}`
+          + ` unknown_ids=${unknownIds.join('|')} history=${currentHistory.slice(0, 16)} state_history=${String(state.history).slice(0, 16)}`);
         throw continuationError('Native continuation requires the original account, history and all tool results');
       }
       if (signal?.aborted) throw continuationError('Native continuation request was cancelled');
@@ -53,7 +66,10 @@ export class AgentContinuations {
         // a confirmed close permits a new turn with the complete answered history.
         state.resume.resolve({ ...options, retire: true });
         const retired = await state.output.promise;
-        if (retired?.native_retired !== true) throw continuationError('Native turn did not confirm retirement');
+        if (retired?.native_retired !== true) {
+          console.error(`agent continuation retire failed: retired=${JSON.stringify(retired ?? null).slice(0, 200)}`);
+          throw continuationError('Native turn did not confirm retirement');
+        }
         await state.task;
         return this.startNew(options, start);
       }
