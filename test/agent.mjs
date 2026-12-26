@@ -843,8 +843,10 @@ test('native continuation retains an absolute lifetime bound while waiting for t
   await new Promise(resolve => setTimeout(resolve, 100));
   const message = first.json.choices[0].message;
   const final = await chat(s, { messages: [user, message, { role: 'tool', tool_call_id: message.tool_calls[0].id, content: 'late' }] });
-  assert.equal(final.status, 409); assert.equal(final.json.error.code, 'agent_continuation_unavailable');
-  assert.equal(s.seen.send.length, 1); assert.equal(s.pool.agentContinuations.sessions.size, 0);
+  // The expired turn is gone; its answered history continues as a fresh turn instead of a dead-end 409.
+  assert.equal(final.status, 200, final.body); assert.equal(s.seen.send.length, 2);
+  assert.notEqual(final.json.choices[0].message.tool_calls[0].id, message.tool_calls[0].id);
+  assert.equal([...s.pool.agentContinuations.sessions].length, 1);
 });
 
 test('native continuation generation still times out after receiving the tool result', async t => {
@@ -998,6 +1000,46 @@ test('native callback failure never retries on another account or resends a task
   assert.equal(s.seen.close.length, 1);
 });
 
+test('retrying a failed native turn continues as a fresh turn without a new conversation', async t => {
+  const s = continuationSetup(t, { rounds: 1 });
+  const first = await chat(s, { messages: [user] }); const message = first.json.choices[0].message;
+  const body = { messages: [user, message, { role: 'tool', tool_call_id: message.tool_calls[0].id, content: 'answer' }] };
+  const client = s.pool.accounts[0].client, original = client.nativeToolResult;
+  client.nativeToolResult = async result => {
+    if (result.result?.content) throw new UpstreamError('callback acknowledgement lost', { network: true, status: 502 });
+    return original(result);
+  };
+  const failed = await chat(s, body);
+  assert.equal(failed.status, 502, failed.body); assert.equal(s.seen.send.length, 1);
+  client.nativeToolResult = original;
+  const retried = await chat(s, body);
+  assert.equal(retried.status, 200, retried.body); assert.equal(s.seen.send.length, 2);
+  assert.notEqual(retried.json.choices[0].message.tool_calls[0].id, message.tool_calls[0].id);
+  const transcript = JSON.parse(s.seen.send.at(-1).text.split('CONVERSATION_JSON: ')[1].split('\nContinue the next')[0]);
+  assert.equal(transcript.at(-1).role, 'tool'); assert.equal(transcript.at(-1).content, 'answer');
+});
+
+test('reserved call IDs with no live or failed owner still fail closed', async t => {
+  const s = continuationSetup(t, { rounds: 1 });
+  const body = { messages: [user,
+    { role: 'assistant', content: '', tool_calls: [{ id: 'call_kuku_native_orphan0000', type: 'function', function: { name: 'read_file', arguments: '{"value":"x"}' } }] },
+    { role: 'tool', tool_call_id: 'call_kuku_native_orphan0000', content: 'orphan' }] };
+  const result = await chat(s, body);
+  assert.equal(result.status, 409); assert.equal(result.json.error.code, 'agent_continuation_unavailable');
+  assert.equal(s.seen.send.length, 0);
+});
+
+test('a completed native turn still rejects a later duplicate submission', async t => {
+  const s = continuationSetup(t, { rounds: 1 });
+  const first = await chat(s, { messages: [user] }); const message = first.json.choices[0].message;
+  const body = { messages: [user, message, { role: 'tool', tool_call_id: message.tool_calls[0].id, content: 'only-once' }] };
+  const completed = await chat(s, body); assert.equal(completed.status, 200, completed.body);
+  assert.equal(completed.json.choices[0].message.content, 'Result: only-once');
+  const duplicate = await chat(s, body);
+  assert.equal(duplicate.status, 409); assert.equal(duplicate.json.error.code, 'agent_continuation_unavailable');
+  assert.equal(s.seen.send.length, 1);
+});
+
 test('expired native calls fail closed and shutdown releases connections', async t => {
   const s = continuationSetup(t);
   const first = await chat(s, { messages: [user] }); const message = first.json.choices[0].message;
@@ -1019,7 +1061,8 @@ test('native continuation idle deadline closes the waiting upstream turn', async
   assert.equal(s.seen.close.length, 1); assert.equal(s.pool.agentContinuations.sessions.size, 0);
   const msg = first.json.choices[0].message;
   const late = await chat(s, { messages: [user, msg, { role: 'tool', tool_call_id: msg.tool_calls[0].id, content: 'late' }] });
-  assert.equal(late.status, 409); assert.equal(s.seen.send.length, 1);
+  // The idle turn already ended with an error: the same request now continues as a fresh turn.
+  assert.equal(late.status, 200, late.body); assert.equal(s.seen.send.length, 2);
 });
 
 test('concurrent duplicate continuation sends exactly one callback', async t => {
@@ -1125,8 +1168,8 @@ test('late native tool tasks after handoff cannot receive an invented callback r
   await Promise.all(tasks);
   const msg = first.json.choices[0].message;
   const result = await chat(s, { messages: [user, msg, { role: 'tool', tool_call_id: msg.tool_calls[0].id, content: 'done' }] });
-  assert.equal(result.status, 409); assert.equal(s.seen.callbacks.filter(c => c.result?.content).length, 0);
-  assert.equal(s.seen.send.length, 1); assert.equal(s.seen.close.length, 1);
+  assert.equal(result.status, 200, result.body); assert.equal(s.seen.callbacks.filter(c => c.result?.content).length, 0);
+  assert.equal(s.seen.send.length, 2); assert.equal(s.seen.close.length, 1);
 });
 
 

@@ -45,18 +45,36 @@ const dumpHistory = agent => {
 
 // Live connections cannot survive a process restart. Reserved call IDs fail closed
 // when their owner disappears instead of silently replaying a possibly active task.
+// Only a turn that already ended with an error is recoverable for a short while: the
+// caller's retry carries the complete answered history, so it can continue as a
+// fresh turn instead of being rejected until the user starts a new conversation.
 export class AgentContinuations {
-  constructor({ enabled = false, idleMs = 300_000, maxMs = 30 * 60_000, maxSessions = 32 } = {}) {
-    this.enabled = enabled; this.idleMs = idleMs; this.maxMs = maxMs; this.maxSessions = maxSessions;
-    this.calls = new Map(); this.sessions = new Set(); this.stopped = false;
+  constructor({ enabled = false, idleMs = 300_000, maxMs = 30 * 60_000, maxSessions = 32, recoveryMs = 30 * 60_000 } = {}) {
+    this.enabled = enabled; this.idleMs = idleMs; this.maxMs = maxMs; this.maxSessions = maxSessions; this.recoveryMs = recoveryMs;
+    this.calls = new Map(); this.sessions = new Set(); this.stopped = false; this.failed = new Map();
+  }
+  rememberFailure(ids) {
+    if (!ids.length) return;
+    const now = Date.now();
+    for (const id of this.failed.keys()) if (now - this.failed.get(id) > this.recoveryMs) this.failed.delete(id);
+    for (const id of ids) this.failed.set(id, now);
   }
   lookup(agent, scope) {
     if (!agent) return null;
     const ids = tail(agent).results.map(r => r.tool_call_id).filter(id => id.startsWith(prefix));
     if (!ids.length) return null;
     const state = this.calls.get(ids[0]);
-    if (!state || state.scope !== scope || ids.some(id => this.calls.get(id) !== state)) {
-      console.error(`agent continuation lookup miss: known=${!!state} caller_match=${state ? state.scope === scope : false} ids=${ids.length} matched=${state ? ids.filter(id => this.calls.get(id) === state).length : 0}`);
+    if (!state) {
+      const now = Date.now();
+      const recoverable = ids.every(id => this.failed.has(id) && now - this.failed.get(id) <= this.recoveryMs);
+      console.error(`agent continuation lookup miss: known=false caller_match=false ids=${ids.length} matched=0 recoverable=${recoverable}`);
+      // The original turn already ended with an error (or the process restarted).
+      // Nothing is left to resume, so fall through to a fresh turn over the full history.
+      if (recoverable) return null;
+      throw continuationError('Native tool continuation expired or belongs to another caller; start a new conversation');
+    }
+    if (state.scope !== scope || ids.some(id => this.calls.get(id) !== state)) {
+      console.error(`agent continuation lookup miss: known=true caller_match=${state.scope === scope} ids=${ids.length} matched=${ids.filter(id => this.calls.get(id) === state).length}`);
       throw continuationError('Native tool continuation expired or belongs to another caller; start a new conversation');
     }
     return state;
@@ -151,9 +169,10 @@ export class AgentContinuations {
       try { return await current.resume.promise; }
       finally { current.abort.signal.removeEventListener('abort', cancel); }
     } };
-    current.task = Promise.resolve().then(() => start(bridge)).then(value => current.output.resolve(value), error => current.output.reject(error)).finally(() => {
+    current.task = Promise.resolve().then(() => start(bridge)).then(value => current.output.resolve(value), error => { current.failed = true; return current.output.reject(error); }).finally(() => {
       current.abort.abort(continuationError('Native turn ended'));
       clearTimeout(current.timer); current.detach();
+      if (current.failed) this.rememberFailure(current.ids);
       for (const id of current.ids) this.calls.delete(id);
       this.sessions.delete(current);
     });

@@ -75,7 +75,8 @@ export async function nativeAgentTurn({ client, model, agent, think_mode, observ
         if (request.method !== 'local_connector' || params.server_name !== connector) {
           // Deny native filesystem/shell/other connector requests; never execute them.
           await callback({ errno: 2001 });
-          throw failure('Model requested a built-in desktop tool; no client tools were emitted');
+          const label = `${String(request.method ?? '').slice(0, 40)}/${String(params.server_name ?? '').slice(0, 80)}`;
+          throw failure(`Model requested a built-in desktop tool (${label}); no client tools were emitted`);
         }
         if (params.sub_method === 'tools/list') {
           mark('tool_list_ms'); timing.tool_list_count++;
