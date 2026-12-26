@@ -92,12 +92,12 @@ JSON 请求使用 `Content-Type: application/json`。`OPTIONS` 预检返回 204�
 
 | effort | think_mode |
 |---|---|
-| `minimal` / `low` | 1 |
+| `minimal` / `low` / `none` / `disabled` | 1 |
 | `medium` | 2 |
 | `high` | 3 |
-| `xhigh` | 4 |
+| `xhigh` / `max` | 4 |
 
-档位以实时 `think_list` 校验；未知档位、`none` 或 `max` 返回 400 `invalid_think_mode`。未指定时使用上游默认档。目录级档位不代表每个模型都提供相同思考预算；档位传递不保证 token 数严格递增。
+档位以实时 `think_list` 校验；未知档位返回 400 `invalid_think_mode`。`max` 等同 `xhigh`（4）；`none` / `disabled`（关闭思考）按最低档 1 发送（上游没有 0 档）。未指定时使用上游默认档。目录级档位不代表每个模型都提供相同思考预算；档位传递不保证 token 数严格递增。
 
 ## Chat Completions
 

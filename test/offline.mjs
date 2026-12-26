@@ -1507,6 +1507,17 @@ await t('flat reasoning_effort is honoured too, not only the nested object', asy
   // 4, not the catalog default 3 — otherwise a dropped knob would still "pass".
   assert.equal(seen.sendBodies[0].data.think_mode, 4, 'OpenAI clients send this flat spelling as often as the object');
 });
+await t('max / none / disabled reasoning efforts map onto supported think modes', async () => {
+  // Minis/new-api send "max" for the top tier; relays spell thinking-off "none" or "disabled".
+  for (const [effort, want] of [['max', 4], ['none', 1], ['disabled', 1]]) {
+    reset();
+    await callResp(mkPool(1), { model: 'gateway-glm-5.3-flash', input: 'hi', reasoning: { effort } });
+    assert.equal(seen.sendBodies[0].data.think_mode, want, `responses ${effort}`);
+    reset();
+    await callChat(mkPool(1), { model: 'gateway-glm-5.3-flash', messages: [{ role: 'user', content: 'hi' }], reasoning_effort: effort });
+    assert.equal(seen.sendBodies[0].data.think_mode, want, `chat ${effort}`);
+  }
+});
 await t('an explicit think_mode wins over reasoning.effort', async () => {
   const p = mkPool(1);
   await callResp(p, { model: 'gateway-glm-5.3-flash', input: 'hi', think_mode: 1, reasoning: { effort: 'xhigh' } });

@@ -3,7 +3,10 @@
 import { makeChunk } from './gateway.mjs';
 import { normalizeResponseInput } from './messages.mjs';
 
-export const EFFORT_TO_THINK = { minimal: 1, low: 1, medium: 2, high: 3, xhigh: 4 };
+// Reasoning levels the upstream can express (see GET /v1/models think_list). OpenAI clients
+// spell the top tier "max"; tolerate that and the "thinking off" spellings ("none",
+// "disabled"), which have no 0 level upstream and fall to the lowest one (1, 快速问答).
+export const EFFORT_TO_THINK = { minimal: 1, low: 1, medium: 2, high: 3, xhigh: 4, max: 4, none: 1, disabled: 1 };
 
 export function thinkFromReasoning(reasoning, fallback) {
   if (reasoning?.effort && EFFORT_TO_THINK[reasoning.effort] != null) return EFFORT_TO_THINK[reasoning.effort];
